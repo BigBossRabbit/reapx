@@ -620,5 +620,119 @@ class DispatcherTests(unittest.TestCase):
 
 
 
+class ReviewRound5Tests(unittest.TestCase):
+    """The re-review findings at 6f3c188: per-item source, no cross-source
+    swallowing, YouTube watched vs liked, image-only X posts, legacy default
+    input filename, legacy key migration in the skills store."""
+
+    YT = [{"id": "abc12345678", "title": "A video", "channel": "Chan"}]
+    YT_WATCH = [{"title": "Watched vid",
+                 "titleUrl": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                 "subtitles": [{"name": "Chan"}],
+                 "time": "2026-11-03T10:00:00Z"}]
+    IG = [{"id": "CxAbCdEfGhI", "caption": "post",
+           "url": "https://www.instagram.com/p/CxAbCdEfGhI/"}]
+    XX = [{"id": "1111111111", "author": "a", "text": "hello"}]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plugin = _load_plugin()
+        cls.ei = importlib.import_module(PLUGIN_PKG + ".export_import")
+
+    def test_youtube_watch_history_is_watched_not_liked(self):
+        yt = importlib.import_module(PLUGIN_PKG + ".source_youtube")
+        watched = yt.parse_file(json.dumps(self.YT_WATCH), "watch-history.json")
+        self.assertEqual(watched[0]["kind"], "watched")
+        liked = yt.parse_file(
+            "Video Id,Time Added\nabc12345678,2026-11-01 09:00:00\n",
+            "Liked videos.csv")
+        self.assertEqual(liked[0]["kind"], "liked")
+
+    def test_youtube_file_is_never_swallowed_by_instagram(self):
+        """The 6f3c188 bug: with only Instagram enabled (or no detection) a
+        YouTube list was parsed as Instagram."""
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "Liked videos.csv").write_text(
+                "Video Id,Time Added\nabc12345678,2026-11-01 09:00:00\n",
+                encoding="utf-8")
+            with self.assertRaises(self.ei.ImportValidationError):
+                self.ei.load(path="Liked videos.csv", import_dir=td,
+                             sources="instagram")
+            # an undetected YouTube-shaped array is refused, not re-labelled
+            (Path(td) / "list.json").write_text(json.dumps(
+                [{"id": "abc12345678",
+                  "url": "https://www.youtube.com/watch?v=abc12345678"}]),
+                encoding="utf-8")
+            with self.assertRaises(self.ei.ImportValidationError) as cm:
+                self.ei.load(path="list.json", import_dir=td)
+            # refused by YouTube's own validation — never re-labelled
+            self.assertIn("no enabled source", str(cm.exception))
+
+    def test_per_item_source_is_respected_over_the_call_arg(self):
+        items = [dict(self.XX[0], source="x"), dict(self.YT[0], source="youtube")]
+        out = self.ei.load(items=items, source="instagram")
+        self.assertEqual([i["source"] for i in out], ["x", "youtube"])
+
+    def test_per_item_disabled_source_is_refused(self):
+        with self.assertRaises(self.ei.ImportValidationError) as cm:
+            self.ei.load(items=[dict(self.YT[0], source="youtube")],
+                         sources="instagram")
+        self.assertIn("not enabled", str(cm.exception))
+
+    def test_json_array_with_per_item_sources_routes_each(self):
+        data = [dict(self.XX[0], source="x"), dict(self.YT[0], source="youtube"),
+                dict(self.IG[0], source="instagram")]
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "mixed.json").write_text(json.dumps(data),
+                                                 encoding="utf-8")
+            out = self.ei.load(path="mixed.json", import_dir=td)
+        self.assertEqual([i["source"] for i in out],
+                         ["x", "youtube", "instagram"])
+        # a disabled declared source refuses the file
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "mixed.json").write_text(json.dumps(data),
+                                                 encoding="utf-8")
+            with self.assertRaises(self.ei.ImportValidationError) as cm:
+                self.ei.load(path="mixed.json", import_dir=td,
+                             sources="x,youtube")
+            self.assertIn("not enabled", str(cm.exception))
+
+    def test_x_image_only_posts_are_skipped_not_fatal(self):
+        items = [self.XX[0],
+                 {"id": "2222222222", "author": "b", "text": ""},
+                 {"id": "3333333333", "author": "c", "text": "with text"}]
+        out = self.ei.load(items=items)
+        self.assertEqual([i["id"] for i in out], ["1111111111", "3333333333"])
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "x_bookmarks.json").write_text(json.dumps(items),
+                                                       encoding="utf-8")
+            out_file = self.ei.load(path="x_bookmarks.json", import_dir=td)
+        self.assertEqual(len(out_file), 2)
+        with self.assertRaises(self.ei.ImportValidationError):
+            self.ei.load(items=[{"id": "2222222222", "author": "b",
+                                 "text": ""}])
+
+    def test_default_input_keeps_the_old_x_bookmarks_default(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "x_bookmarks.json").write_text(json.dumps(self.XX),
+                                                       encoding="utf-8")
+            self.assertEqual(
+                Path(self.ei.default_input(td, "x,youtube")).name,
+                "x_bookmarks.json")
+            # saved_items.json still wins when present
+            (Path(td) / "saved_items.json").write_text(json.dumps(self.YT),
+                                                       encoding="utf-8")
+            self.assertEqual(
+                Path(self.ei.default_input(td, "x,youtube")).name,
+                "saved_items.json")
+            # a disabled source's default filename is not considered
+            with tempfile.TemporaryDirectory() as td2:
+                (Path(td2) / "x_bookmarks.json").write_text(
+                    json.dumps(self.XX), encoding="utf-8")
+                self.assertEqual(
+                    Path(self.ei.default_input(td2, "youtube")).name,
+                    "saved_items.json")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

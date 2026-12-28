@@ -241,7 +241,10 @@ class _Pipeline:
         # (the default input lives inside it; a path outside it is refused)
         import_dir = str(runtime.setting("import_dir", "") or "")
         if not path and items is None and import_dir:
-            path = str(Path(import_dir).expanduser() / "saved_items.json")
+            # saved_items.json when present, else an enabled source's
+            # well-known default filename (x_bookmarks.json — the 1.0 default
+            # a scheduled run already uses; saved_posts.json; ...)
+            path = export_import.default_input(import_dir, self.sources)
         try:
             saved_items = export_import.load(
                 path=path, items=items, import_dir=import_dir,

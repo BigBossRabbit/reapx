@@ -31,6 +31,7 @@ pipeline.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from . import source_instagram, source_tiktok, source_x, source_youtube
@@ -71,6 +72,28 @@ def enabled_sources(value=None) -> list:
     if "all" in names:
         return list(DEFAULT_SOURCES)
     return [n for n in DEFAULT_SOURCES if n in names]
+
+
+def default_input(import_dir, sources=None) -> str:
+    """The default input file for a run with no path/items.
+
+    ``import_dir/saved_items.json`` when it exists; otherwise the well-known
+    default filename of an ENABLED source (``x_bookmarks.json`` — the 1.0
+    default a scheduled run already uses — ``saved_posts.json``,
+    ``user_data_tiktok.json``, ``Liked videos.csv``, ``watch-history.json``).
+    When none exists, returns ``saved_items.json`` so the error names it.
+    """
+    root = Path(str(import_dir)).expanduser()
+    candidates = ["saved_items.json"]
+    for name in enabled_sources(sources):
+        candidates.extend(getattr(SOURCES[name], "DEFAULT_FILENAMES", ()))
+    for name in candidates:
+        try:
+            if (root / name).is_file():
+                return str(root / name)
+        except OSError:
+            continue
+    return str(root / "saved_items.json")
 
 
 def resolve_import_path(path, import_dir, check_read=None) -> Path:
@@ -137,17 +160,33 @@ def _load_file(path, import_dir, check_read, enabled: list, source):
     except UnicodeDecodeError as exc:
         raise ImportValidationError(
             f"import file {file_path} is not UTF-8 text: {exc}") from exc
-    if source is not None:
-        candidates = [source]
-    else:
-        candidates = [n for n in enabled
-                      if SOURCES[n].detect(text, file_path.name)]
-        if not candidates:
-            candidates = list(enabled)
-    if not candidates:
+    if not enabled:
         raise ImportValidationError(
             "no source is enabled: name at least one in the sources setting "
             f"({', '.join(DEFAULT_SOURCES)})")
+    if source is not None:
+        candidates = [source]
+    else:
+        # a JSON array whose items carry their own "source" is routed item by
+        # item (each item's source is respected, a disabled one refused)
+        try:
+            data = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            data = None
+        if (isinstance(data, list) and data
+                and all(isinstance(e, dict) for e in data)
+                and any(isinstance(e.get("source"), str) and e["source"].strip()
+                        for e in data)):
+            return _load_items(data, enabled, None)
+        candidates = [n for n in enabled
+                      if SOURCES[n].detect(text, file_path.name)]
+        if not candidates:
+            # never let one source's lenient parser swallow another source's
+            # file: only a detected (or explicitly forced) source may parse
+            raise ImportValidationError(
+                "no enabled source recognises this file "
+                f"(enabled: {', '.join(enabled)}): pass source= to force one, "
+                "or use a file in a source's export shape")
     problems = []
     for name in candidates:
         module = SOURCES[name]
@@ -162,10 +201,10 @@ def _load_file(path, import_dir, check_read, enabled: list, source):
 
 
 def _item_source(item, enabled: list, source) -> str:
-    """The source of one inline item: the explicit arg, the item's own
-    ``source`` field, else shape detection over the enabled sources."""
-    if source is not None:
-        return source
+    """The source of one item: the item's OWN ``source`` field first (a
+    per-item source is respected and a disabled one is refused), then the
+    explicit call-level ``source`` arg, else shape detection over the enabled
+    sources."""
     claimed = item.get("source") if isinstance(item, dict) else None
     if isinstance(claimed, str) and claimed.strip():
         name = claimed.strip().lower()
@@ -178,6 +217,8 @@ def _item_source(item, enabled: list, source) -> str:
                 f"source {name!r} is not enabled in the sources setting "
                 f"({', '.join(enabled) or 'none'})")
         return name
+    if source is not None:
+        return source
     for name in enabled:
         if SOURCES[name].detect_item(item):
             return name
@@ -192,17 +233,25 @@ def _load_items(items, enabled: list, source) -> list:
         raise ImportValidationError(
             f"expected a JSON array of saved items, got "
             f"{type(items).__name__}")
-    out = []
+    out, skipped = [], 0
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             raise ImportValidationError(
                 f"items[{idx}] must be an object, got {type(item).__name__}")
         name = _item_source(item, enabled, source)
         module = SOURCES[name]
+        usable = getattr(module, "usable", None)
+        if callable(usable) and not usable(item):
+            # e.g. an image-only X post: skipped, never a batch failure
+            skipped += 1
+            continue
         try:
             out.append(dict(module.normalize_item(idx, item), source=name))
         except _SOURCE_ERRORS as exc:
             raise ImportValidationError(str(exc)) from exc
+    if not out and skipped:
+        raise ImportValidationError(
+            f"no usable items: {skipped} skipped (no text or links)")
     return out
 
 

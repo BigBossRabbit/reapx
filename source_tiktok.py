@@ -230,6 +230,9 @@ def _parse_text(text: str) -> list:
 
 
 
+# the well-known default filename in import_dir (scheduled runs)
+DEFAULT_FILENAMES = ("user_data_tiktok.json",)
+
 # ── the source interface ────────────────────────────────────────────────────
 
 def load_items(items) -> list:

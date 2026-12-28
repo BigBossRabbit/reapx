@@ -119,6 +119,14 @@ def _init_db(db) -> None:
         );
         """
     )
+    # migrate 1.0 X identity keys (tweet:<id>) to the multi-source identity
+    # (saved:x:<id>) so returning users do not get duplicate skills/rows
+    for table in ("skills", "review"):
+        db.execute(
+            f"UPDATE OR IGNORE {table} SET source_key = "
+            "'saved:x:' || substr(source_key, 7) "
+            "WHERE source_key LIKE 'tweet:%'")
+        db.execute(f"DELETE FROM {table} WHERE source_key LIKE 'tweet:%'")
     db.commit()
 
 

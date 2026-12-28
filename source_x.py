@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 
 NAME = "x"
+DEFAULT_FILENAMES = ("x_bookmarks.json",)
 
 URL_RE_HINT = ("x.com/", "twitter.com/")
 
@@ -66,12 +67,37 @@ def normalize_item(idx: int, item) -> dict:
     }
 
 
+def usable(item) -> bool:
+    """False for an image-only / media-only post: no text and no links, so
+    it can carry no skill identity. Those are SKIPPED, never a batch failure."""
+    if not isinstance(item, dict):
+        return False
+    text = item.get("text")
+    if text is None:
+        text = item.get("caption")
+    urls = item.get("urls") or []
+    has_text = isinstance(text, str) and bool(text.strip())
+    has_urls = isinstance(urls, list) and any(
+        isinstance(u, str) and u.strip() for u in urls)
+    return has_text or has_urls
+
+
 def load_items(items) -> list:
-    """Inline items -> validated normalized items."""
+    """Inline items -> validated normalized items (image-only posts skipped)."""
     if not isinstance(items, list):
         raise ImportValidationError(
             f"expected a JSON array of saved items, got {type(items).__name__}")
-    return [normalize_item(idx, it) for idx, it in enumerate(items)]
+    out, skipped = [], 0
+    for idx, it in enumerate(items):
+        if isinstance(it, dict) and not usable(it):
+            skipped += 1
+            continue
+        out.append(normalize_item(idx, it))
+    if not out and skipped:
+        raise ImportValidationError(
+            f"no X bookmarks with text or links ({skipped} image-only "
+            f"post(s) skipped)")
+    return out
 
 
 def parse_file(text: str, filename: str = "") -> list:

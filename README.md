@@ -39,6 +39,22 @@ source's items are refused. Every item keeps its source in its identity:
 the ledger key and the skill key are `<source>:<id>`, so the same raw id on
 two sources stays two items.
 
+### Upgrading from ReaPX 1.0
+
+- **X bookmarks keep their identity.** 1.0 keyed X items as `tweet:<id>`; the
+  ledger, review and skills store migrate those rows to the multi-source
+  identity `saved:x:<id>` when opened, so previously-synced bookmarks are not
+  imported again and no duplicate skills are generated.
+- **The old default filename keeps working.** A scheduled run (no `path` /
+  `items`) with `import_dir/x_bookmarks.json` still finds that file.
+- **YouTube likes vs watch history.** `Liked videos.csv` items are
+  `kind: liked`; YouTube Activity / `watch-history.json` entries are
+  `kind: watched` (they are things you watched, not liked).
+- **Image-only X posts** (no text, no links) are skipped instead of failing
+  the batch; a batch of only image-only posts is a clean `import_invalid`.
+- **Hermes >= 1.1.0** is required (`ctx.policy.check_read` is the file-read
+  protection the `import_dir` boundary applies on top of).
+
 ### Getting each export (no API key)
 
 - **X** — run the standalone fetcher once (or produce the documented
@@ -54,6 +70,8 @@ two sources stays two items.
   the **saved and liked video sections** (`FavoriteVideoList` / `LikeList`)
   are parsed — unrelated lists in the same export are never imported. The
   TXT like-list also works.
+- **YouTube watch history** (Activity → JSON) is supported and imported as
+  `kind: watched` — keep it distinct from `Liked videos` (`kind: liked`).
 
 Put the export inside your `import_dir` and point `reapx_import` at it (a
 relative name resolves inside the directory), or collect items inline with
@@ -63,8 +81,8 @@ Hermes's own browser tool and pass them as `items`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `import_dir` | `""` | **Owner-selected directory for all file imports.** A `path` passed to reapx_import must resolve inside it with symlinks followed (plus Hermes' file-read protections); a call with neither `path` nor `items` reads `saved_items.json` from it. Empty = file imports refused; inline `items` still work. |
-| `sources` | `x,youtube,instagram,tiktok` | **Separately selectable sources.** Comma-separated list of enabled sources: any of `x`, `youtube`, `instagram`, `tiktok` (or `all`). Only enabled sources parse; a disabled source's items are refused. Empty = no source enabled (file imports refused). Every item's ledger/skill identity is `<source>:<id>`. |
+| `import_dir` | `""` | **Owner-selected directory for all file imports.** A `path` passed to reapx_import must resolve inside it with symlinks followed (plus Hermes' file-read protections, which need Hermes >= 1.1.0). With no `path`/`items` it reads `saved_items.json` when present, otherwise an enabled source's well-known default filename (`x_bookmarks.json` — the 1.0 default a scheduled run already uses — `saved_posts.json`, `user_data_tiktok.json`, `Liked videos.csv`, `watch-history.json`). Empty = file imports refused; inline `items` still work. |
+| `sources` | `x,youtube,instagram,tiktok` | **Separately selectable sources.** Comma-separated list of enabled sources: any of `x`, `youtube`, `instagram`, `tiktok` (or `all`). Only enabled sources parse; a disabled source's items are refused. Empty = no source enabled (file imports refused). Every item's ledger/skill identity is `<source>:<id>`. An item that declares its own `source` keeps it (a disabled one is refused) — even when the call passes a `source` arg. |
 | `enrich` | `llm` | `llm` = map/categorize/assess run through the host LLM (`ctx.llm` — your active provider and model, **host-owned credentials, zero keys in this plugin**) with the deterministic rules engine as the bit-for-bit fallback; `rules` = zero LLM calls. |
 | `llm_max_items` | `50` | Per-run cap on items sent for LLM enrichment (a token-spend guard). `0` disables. |
 | `generate_limit` | `5` | Max skills per category per run. `0` = assess-only. A call may lower it, never raise it. |

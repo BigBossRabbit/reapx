@@ -195,6 +195,9 @@ def _parse_text_urls(text: str) -> list:
 
 
 
+# the well-known default filename in import_dir (scheduled runs)
+DEFAULT_FILENAMES = ("saved_posts.json",)
+
 # ── the source interface ────────────────────────────────────────────────────
 
 def load_items(items) -> list:

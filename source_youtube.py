@@ -16,7 +16,7 @@ from pathlib import Path
 
 VIDEO_ID_RE = re.compile(r"(?:v=|youtu\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{6,40})")
 URL_RE = re.compile(r"https?://\S*youtu[^\s\"'<>]+", re.I)
-KINDS = ("liked", "watch-later", "playlist")
+KINDS = ("liked", "watch-later", "playlist", "watched")
 
 
 class ImportValidationError(ValueError):
@@ -160,7 +160,9 @@ def _from_activity(entry: dict, idx: int) -> dict:
         "channel": channel,
         "url": str(title_url),
         "liked_at": entry.get("time"),
-        "kind": "liked",
+        # a watch-history / Activity entry is something the user WATCHED,
+        # not something they liked: keep the two kinds apart
+        "kind": "watched",
     })
 
 
@@ -207,6 +209,9 @@ def _parse_text_urls(text: str) -> list:
 
 
 
+
+# the well-known default filenames in import_dir (scheduled runs)
+DEFAULT_FILENAMES = ("Liked videos.csv", "watch-history.json", "watch-history.csv")
 
 # ── the source interface ────────────────────────────────────────────────────
 

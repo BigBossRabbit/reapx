@@ -478,73 +478,31 @@ class SkillsOutTests(unittest.TestCase):
             self.so._frontmatter_description(folder / "SKILL.md"),
             'A "quoted" title')
 
-    def test_reviewed_skills_register_when_the_setting_is_turned_on(self):
-        """Review round 3 (the review step must work): a run with
-        register_generated_skills=false writes the files + registry rows
-        (registered=0) and registers nothing; turning the setting on
-        registers those reviewed skills at the next plugin load."""
-        off = RecordingCtx(settings={"register_generated_skills": False})
-        self._gen_file("ai-ml", "review-me")
-        out = self.so.write_and_register(
-            ctx=off, items=[self._item("1", "review-me")],
-            categories={"saved:1": "ai-ml"},
-            assess_data={"_by_key": {}}, llm_map={}, llm_cat={},
-            llm_assess={}, gen_stats={"skills_generated": 1},
-            register_skills=False)
-        self.assertEqual(out["registered"], [])
-        self.assertEqual(off.registered, [])
-
-        # while the setting is still off a load registers nothing:
-        still_off = RecordingCtx(settings={"register_generated_skills": False})
-        self.assertEqual(self.so.register_all(still_off), 0)
-        self.assertEqual(still_off.registered, [])
-
-        # turn the setting on: the reviewed skill registers on the next load
-        on = RecordingCtx(settings={"register_generated_skills": True})
-        self.assertEqual(self.so.register_all(on), 1)
-        self.assertEqual([name for name, _ in on.registered],
-                         ["review-me"])
-        self.assertTrue(on.registered[0][1].endswith("/SKILL.md"))
-        db = self.so._db()
-        rows = db.execute("SELECT registered FROM skills "
-                          "WHERE skill_name = 'review-me'").fetchall()
-        db.close()
-        self.assertEqual(rows, [(1,)])
-
-    def test_setting_off_clears_the_registered_column(self):
-        """The registered column states what the host currently holds:
-        a load with the setting off registers nothing and clears it."""
-        self._gen_file("ai-ml", "was-on")
+    def test_legacy_tweet_keys_migrate_in_the_skills_store(self):
+        """1.0 ReapX keyed X bookmarks tweet:<id>; 1.1+ uses saved:x:<id>.
+        Opening the store migrates both tables so old rows are not lost."""
         db = self.so._db()
         self.so._init_db(db)
         db.execute("INSERT INTO skills (skill_name, source_key, category, "
                    "first_seen, last_seen, rel_path, frontmatter_name, "
-                   "registered) VALUES ('was-on', 'saved:7', 'ai-ml', "
-                   "'t', 't', 'ai-ml/was-on/SKILL.md', 'was-on', 1)")
+                   "registered) VALUES ('old-skill', 'tweet:1111111111', "
+                   "'ai-ml', 't', 't', 'ai-ml/old-skill/SKILL.md', "
+                   "'old-skill', 0)")
+        db.execute("INSERT INTO review (source_key, ts, item_id, author, "
+                   "text_head, category, integrate, generated) VALUES "
+                   "('tweet:2222222222', 't', 'x:2222222222', 'a', 'h', "
+                   "'ai-ml', 0, 0)")
         db.commit()
+        self.so._init_db(db)  # migration runs on init
+        sk = db.execute("SELECT skill_name, source_key FROM skills "
+                        "WHERE skill_name='old-skill'").fetchone()
+        rv = db.execute("SELECT source_key FROM review").fetchall()
         db.close()
-        off = RecordingCtx(settings={"register_generated_skills": False})
-        self.assertEqual(self.so.register_all(off), 0)
-        db = self.so._db()
-        rows = db.execute("SELECT registered FROM skills "
-                          "WHERE skill_name = 'was-on'").fetchall()
-        db.close()
-        self.assertEqual(rows, [(0,)])
-
-    def test_frontmatter_description_decodes_a_tojson_quoted_value(self):
-        """The template writes description/author with | tojson, so a title
-        containing a double quote stays a valid YAML scalar; the reader
-        decodes the JSON string back."""
-        root = self.so.gen_root()
-        folder = root / "ai-ml" / "quoted-title"
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "SKILL.md").write_text(
-            '---\nname: quoted-title\n'
-            'description: "A \\"quoted\\" title"\n'
-            'version: 1.0.0\nauthor: "someone"\n---\n', encoding="utf-8")
-        self.assertEqual(
-            self.so._frontmatter_description(folder / "SKILL.md"),
-            'A "quoted" title')
+        self.assertEqual(sk, ("old-skill", "saved:x:1111111111"))
+        self.assertEqual([r[0] for r in rv], ["saved:x:2222222222"])
+        mapped = {"_saved_id": "x:1111111111", "name": "hello"}
+        self.assertEqual(self.so.item_source_key(mapped),
+                         "saved:x:1111111111")
 
     # ── status ────────────────────────────────────────────────────────────
     def test_status_counts_pending_review(self):

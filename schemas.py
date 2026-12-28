@@ -61,8 +61,11 @@ IMPORT = {
                        "enum": ["x", "youtube", "instagram", "tiktok"],
                        "description": "Force ONE enabled source for this "
                                       "call (must be in the sources setting). "
-                                      "Omit to let ReapX detect it from the "
-                                      "file or each item's shape."},
+                                      "An item's own \"source\" field takes "
+                                      "precedence and a disabled declared "
+                                      "source is refused. Omit to let ReapX "
+                                      "detect it from the file or each item's "
+                                      "shape."},
             "generate_limit": {"type": "integer", "minimum": 0,
                                "description": "Per-call cap on skills generated "
                                               "per category; may only LOWER the "

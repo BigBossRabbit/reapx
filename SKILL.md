@@ -1,7 +1,7 @@
 ---
 name: reapx
 description: "Turn saved items from X, YouTube, Instagram and TikTok into reusable Hermes skills."
-version: "1.1.2"
+version: "1.2.0"
 author: "BigBossRabbit"
 license: "MIT"
 tags: [x, youtube, instagram, tiktok, likes, bookmarks, skills, automation, export]
@@ -40,8 +40,8 @@ items.
 
 | Source | Accepted input |
 |---|---|
-| `x` | `reapx_bookmarks` JSON array: `[{id, author, text, created_at?, urls?}]` |
-| `youtube` | Takeout `Liked videos.csv` (`Video Id,Time Added`), YouTube Activity JSON, URL list, `saved_items.json` |
+| `x` | `reapx_bookmarks` JSON array: `[{id, author, text, created_at?, urls?}]` — image-only posts (no text, no links) are skipped |
+| `youtube` | Takeout `Liked videos.csv` (`Video Id,Time Added` → `kind: liked`), YouTube Activity / `watch-history.json` (→ `kind: watched`), URL list, `saved_items.json` |
 | `instagram` | `saved_posts.json` (any of the export shapes), URL list, `saved_items.json` |
 | `tiktok` | `user_data_tiktok.json` (**saved and liked video sections only**), TXT like-list lines, URL list, `saved_items.json` |
 
@@ -68,6 +68,20 @@ followed; Hermes file-read protections apply). Inline `items` need no folder.
 An inline item may also carry `"source": "<name>"`; without it the shape (or
 the URL host) picks the source, and an item matching no enabled source is a
 clean `import_invalid` error.
+
+## Sources: selection and identity
+
+- `sources` selects the enabled sources; a disabled source's items are refused.
+- An item's own `source` field is respected first (a disabled one is refused),
+  then a call-level `source` arg, then shape detection. A file is parsed only
+  by a source that detects it (or the forced `source`), never by another
+  source's lenient parser.
+- Identity is `<source>:<id>` in the ledger and the skills/review store. 1.0
+  X keys (`tweet:<id>`) are migrated to `saved:x:<id>` on store open; the 1.0
+  default input file `import_dir/x_bookmarks.json` still works when no
+  path/items is passed.
+- Requires **Hermes >= 1.1.0** for the file-read protection
+  (`ctx.policy.check_read`).
 
 ## Settings (Desktop → Plugins → reapx)
 

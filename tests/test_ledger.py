@@ -84,6 +84,19 @@ def main():
         reloaded = ledger.load_ledger(p)
         check("save/load round-trip", len(reloaded["items"]) == len(repos))
 
+    # (f) 1.0 X keys (tweet:<id>) migrate to saved:x:<id> (no duplicates)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "ledger.json"
+        p.write_text(json.dumps({"version": 1, "source": "x",
+            "items": {"tweet:1111111111": {"first_seen": "t0",
+                                           "integrated": False,
+                                           "opportunity": None}}}))
+        mig = ledger.load_ledger(p)
+        check("legacy X key migrated",
+              list(mig["items"]) == ["saved:x:1111111111"])
+        x_item = {"_saved_id": "x:1111111111", "name": "t"}
+        check("migrated X item is already seen", ledger.diff_new([x_item], mig) == [])
+
     print(f"\n{'-'*40}\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0
 

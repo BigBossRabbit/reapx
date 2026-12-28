@@ -417,6 +417,24 @@ class HarvestDriverTests(unittest.TestCase):
         rows = skills_out.review_rows(since=state2["last_review_ts"])
         self.assertEqual(rows["counts"]["total"], 4)
 
+    def test_scheduled_default_filename_x_bookmarks_still_works(self):
+        """The 1.0 default input was import_dir/x_bookmarks.json. A scheduled
+        run (no path/items) with that file present must keep working."""
+        from reapx_under_test import harvest as h
+        folder = Path(self.tmp.name) / "inbox-legacy"
+        folder.mkdir()
+        (folder / "x_bookmarks.json").write_text(json.dumps([
+            {"id": "1111111111", "author": "someone", "text": "a thread"},
+            {"id": "2222222222", "author": "other", "text": "another"}],
+        ), encoding="utf-8")
+        self.plugin.runtime.set_ctx(RecordingCtx(
+            settings={"enrich": "rules", "import_dir": str(folder)}))
+        result = h.run({})
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["fetched_total"], 2)
+        self.assertEqual([s["id"] for s in result.get("new_sample", [])],
+                         ["x:1111111111", "x:2222222222"])
+
     def test_missing_input_is_a_clean_error(self):
         """No path, no items, no import_dir = import_invalid (a clean
         JSON error, never a prompt, R12)."""

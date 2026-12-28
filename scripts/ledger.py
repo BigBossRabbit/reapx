@@ -50,18 +50,40 @@ def item_key(item: dict) -> str:
     return "hash:" + hashlib.sha256(blob).hexdigest()[:16]
 
 
+def migrate_legacy_keys(ledger: dict) -> dict:
+    """Re-key 1.0 ReapX ledger entries to the multi-source identity.
+
+    ReapX 1.0 keyed X bookmarks as ``tweet:<id>``; 1.1+ keys every source as
+    ``saved:<source>:<id>`` (X = ``saved:x:<id>``). Without this a returning
+    user's already-seen bookmarks would look new and generate duplicate
+    skills. Idempotent; an existing new key wins over the legacy one.
+    """
+    items = ledger.get("items") if isinstance(ledger, dict) else None
+    if not isinstance(items, dict):
+        return ledger
+    for old_key in [k for k in items if isinstance(k, str)
+                    and k.startswith("tweet:")]:
+        new_key = "saved:x:" + old_key[len("tweet:"):]
+        if new_key not in items:
+            items[new_key] = items.pop(old_key)
+        else:
+            items.pop(old_key)
+    return ledger
+
+
 def load_ledger(path: Path) -> dict:
     """Load the ledger; return an empty ledger if absent or corrupt."""
+    empty = {"version": 1, "source": "", "updated_at": "", "items": {}}
     if not path.exists():
-        return {"version": 1, "source": "", "updated_at": "", "items": {}}
+        return empty
     try:
         with open(path) as f:
             data = json.load(f)
         if not isinstance(data, dict) or "items" not in data:
-            return {"version": 1, "source": "", "updated_at": "", "items": {}}
-        return data
+            return empty
+        return migrate_legacy_keys(data)
     except (json.JSONDecodeError, OSError):
-        return {"version": 1, "source": "", "updated_at": "", "items": {}}
+        return empty
 
 
 def diff_new(items: list, ledger: dict) -> list:
