@@ -8,7 +8,7 @@ ones, then record them.
 
 Identity keys:
   - StarLearner (GitHub stars):  repo "id" (int) and "full_name" (owner/repo)
-  - ReapX (X bookmarks):         tweet "_bookmark_id" (stable string)
+  - ReapX (YouTube liked videos):         saved item "_saved_id" (stable string)
 
 The ledger is written ONLY after a successful run so a mid-run failure never
 marks items as seen.
@@ -32,16 +32,16 @@ def _now_iso() -> str:
 def item_key(item: dict) -> str:
     """Return a stable, unique key for an item.
 
-    Prefers the strongest identity available: GitHub id, then full_name,
-    then _bookmark_id, then name. Falls back to a hash of the item so we
+    Prefers the strongest identity available: the platform's _saved_id,
+    then id, then full_name, then name. Falls back to a hash of the item so we
     never silently collapse distinct items.
     """
+    if item.get("_saved_id"):
+        return f"saved:{item['_saved_id']}"
     if item.get("id") is not None:
         return f"id:{item['id']}"
     if item.get("full_name"):
         return f"repo:{item['full_name']}"
-    if item.get("_bookmark_id"):
-        return f"tweet:{item['_bookmark_id']}"
     if item.get("name"):
         return f"name:{item['name']}"
     # Last resort: stable hash of the serialised item.

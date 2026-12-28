@@ -23,6 +23,7 @@ The fusion rules (keyword wins / llm classifies uncategorized /
 llm_override recording / review-only Track B) are tested end-to-end in
 test_harvest_driver (they live in the pipeline, not in llm.py).
 """
+import os
 import sys
 import types
 import unittest
@@ -94,10 +95,10 @@ class FakeCtx:
 
 
 ITEMS = [
-    {"_bookmark_id": "1", "name": "sample-gpt",
+    {"_saved_id": "1", "name": "sample-gpt",
      "description": "a local model runner with a clean cli #localai",
      "topics": ["localai"]},
-    {"_bookmark_id": "2", "name": "great-thread-on-lightning",
+    {"_saved_id": "2", "name": "great-thread-on-lightning",
      "description": "lightning network channel management with lnd",
      "topics": ["bitcoin"]},
 ]
@@ -192,10 +193,10 @@ class MapFallbackTests(unittest.TestCase):
             ]})])
         overrides, stats = llm.enrich_map(ITEMS, ctx=FakeCtx(fake),
                                           llm_max_items=50, enrich="llm")
-        self.assertIn("tweet:1", overrides)
-        self.assertEqual(overrides["tweet:1"]["name"],
+        self.assertIn("saved:1", overrides)
+        self.assertEqual(overrides["saved:1"]["name"],
                          "sample-gpt-local-runner")
-        self.assertNotIn("tweet:2", overrides)  # invalid name → rules identity
+        self.assertNotIn("saved:2", overrides)  # invalid name → rules identity
         self.assertIn("invalid_item", stats.error_kinds)
 
     def test_zero_override_arguments(self):
@@ -263,8 +264,8 @@ class CategorizeFallbackTests(unittest.TestCase):
         verdicts, stats = llm.enrich_categorize(ITEMS, ctx=FakeCtx(fake),
                                                 llm_max_items=50,
                                                 enrich="llm")
-        self.assertIn("tweet:1", verdicts)
-        self.assertNotIn("tweet:2", verdicts)  # invalid category key → rules
+        self.assertIn("saved:1", verdicts)
+        self.assertNotIn("saved:2", verdicts)  # invalid category key → rules
         self.assertIn("invalid_item", stats.error_kinds)
 
     def test_rules_mode_zero_calls(self):
@@ -304,10 +305,10 @@ class AssessFallbackTests(unittest.TestCase):
             ]})])
         verdicts, stats = llm.enrich_assess(ITEMS, ctx=FakeCtx(fake),
                                             llm_max_items=50, enrich="llm")
-        self.assertEqual(verdicts["tweet:1"]["integrate"], True)
-        self.assertEqual(verdicts["tweet:1"]["opportunity"],
+        self.assertEqual(verdicts["saved:1"]["integrate"], True)
+        self.assertEqual(verdicts["saved:1"]["opportunity"],
                          "ai-integration")
-        self.assertEqual(verdicts["tweet:2"]["opportunity"], None)
+        self.assertEqual(verdicts["saved:2"]["opportunity"], None)
 
     def test_bad_integrate_type_falls_back(self):
         from reapx_under_test import llm

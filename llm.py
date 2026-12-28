@@ -220,7 +220,7 @@ def _cap(items, llm_max_items):
 # ── map (A.4.2) ──────────────────────────────────────────────────────────────
 
 MAP_INSTRUCTIONS = (
-    "For each tweet the user bookmarked, produce a skill identity: "
+    "For each saved item the user saved, produce a skill identity: "
     "`name` = 3-8 word kebab-case slug a human would give the skill "
     "(lowercase words joined by single hyphens); `description` = 1-2 plain "
     "sentences of what this teaches/enables (no hype); `topics` = 3-8 "
@@ -229,7 +229,7 @@ MAP_INSTRUCTIONS = (
 
 
 def enrich_map(items, ctx=None, llm_max_items=50, enrich="llm"):
-    """The map stage's LLM pass: per item (a tweet mapped by the rules into
+    """The map stage's LLM pass: per item (a saved item mapped by the rules into
     the starred schema) a curated {name, description, topics} identity.
 
     Returns ``(overrides, stats)``: *overrides* is {item_key: {name,
@@ -253,7 +253,7 @@ def enrich_map(items, ctx=None, llm_max_items=50, enrich="llm"):
     for batch in _batches(capped, MAP_BATCH):
         stats.batches += 1
         stats.items += len(batch)
-        payload = [{"id": it.get("_bookmark_id") or it.get("id") or idx,
+        payload = [{"id": it.get("_saved_id") or it.get("id") or idx,
                     "text": (it.get("description") or "")[:600]}
                    for idx, it in enumerate(batch)]
         parsed = enricher._complete(instructions=MAP_INSTRUCTIONS,
@@ -268,7 +268,7 @@ def enrich_map(items, ctx=None, llm_max_items=50, enrich="llm"):
             if isinstance(row, dict) and row.get("id") is not None:
                 by_id[str(row.get("id"))] = row
         for it in batch:
-            payload_id = it.get("_bookmark_id") or it.get("id")
+            payload_id = it.get("_saved_id") or it.get("id")
             row = by_id.get(str(payload_id))
             if not row:
                 stats.error("missing_item")
@@ -337,7 +337,7 @@ def enrich_categorize(items, ctx=None, llm_max_items=50, enrich="llm"):
     for batch in _batches(capped, CAT_BATCH):
         stats.batches += 1
         stats.items += len(batch)
-        payload = [{"id": it.get("_bookmark_id") or it.get("id") or idx,
+        payload = [{"id": it.get("_saved_id") or it.get("id") or idx,
                     "name": it.get("name") or "",
                     "description": (it.get("description") or "")[:400],
                     "topics": it.get("topics") or []}
@@ -354,7 +354,7 @@ def enrich_categorize(items, ctx=None, llm_max_items=50, enrich="llm"):
             if isinstance(row, dict) and row.get("id") is not None:
                 by_id[str(row.get("id"))] = row
         for it in batch:
-            payload_id = it.get("_bookmark_id") or it.get("id")
+            payload_id = it.get("_saved_id") or it.get("id")
             row = by_id.get(str(payload_id))
             if not row:
                 stats.error("missing_item")
@@ -374,7 +374,7 @@ def enrich_categorize(items, ctx=None, llm_max_items=50, enrich="llm"):
 # ── assess (A.4.2) ───────────────────────────────────────────────────────────
 
 ASSESS_INSTRUCTIONS = (
-    "Two-track assessment per item (a bookmark the user saved, mapped to a "
+    "Two-track assessment per item (a saved item the user saved, mapped to a "
     "skill candidate). Track A — integrate: is this worth turning into a "
     "loadable skill for this user's own stack? (a reusable, tool-like, "
     "practice-able thing; not a one-off news item or a plain link). "
@@ -408,7 +408,7 @@ def enrich_assess(items, ctx=None, llm_max_items=50, enrich="llm"):
     for batch in _batches(capped, ASSESS_BATCH):
         stats.batches += 1
         stats.items += len(batch)
-        payload = [{"id": it.get("_bookmark_id") or it.get("id") or idx,
+        payload = [{"id": it.get("_saved_id") or it.get("id") or idx,
                     "name": it.get("name") or "",
                     "description": (it.get("description") or "")[:400],
                     "topics": it.get("topics") or []}
@@ -425,7 +425,7 @@ def enrich_assess(items, ctx=None, llm_max_items=50, enrich="llm"):
             if isinstance(row, dict) and row.get("id") is not None:
                 by_id[str(row.get("id"))] = row
         for it in batch:
-            payload_id = it.get("_bookmark_id") or it.get("id")
+            payload_id = it.get("_saved_id") or it.get("id")
             row = by_id.get(str(payload_id))
             if not row:
                 stats.error("missing_item")

@@ -25,6 +25,7 @@ hardcode) and IDENTICAL to the defaults the code actually uses
     the configured cap, never raise it, and junk/absent/negative = the cap.
 """
 import importlib.util
+import os
 import sys
 import tempfile
 import unittest
@@ -34,8 +35,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 PLUGIN_PKG = "reapx_under_test"
-HERMES_CHECKOUT = Path("/Users/fromthejump/.hermes/profiles/thanos/"
-                       "hermes-agent")
+HERMES_CHECKOUT = Path(os.environ.get("HERMES_CHECKOUT")
+                       or (Path.home() / ".hermes" / "hermes-agent"))
 
 if str(HERMES_CHECKOUT) not in sys.path and HERMES_CHECKOUT.is_dir():
     sys.path.insert(0, str(HERMES_CHECKOUT))
@@ -173,6 +174,7 @@ class ConfigSchemaTests(unittest.TestCase):
 
     SCHEMA_DEFAULTS = {
         "import_dir": "",
+        "sources": "x,youtube,instagram,tiktok",
         "enrich": "llm",
         "llm_max_items": 50,
         "generate_limit": 5,
@@ -257,6 +259,7 @@ class ConfigSchemaTests(unittest.TestCase):
         self.assertEqual(p.generate_limit, 5)
         self.assertIs(p.register_skills, False)
         self.assertEqual(runtime.setting("import_dir", ""), "")
+        self.assertEqual(p.sources, "x,youtube,instagram,tiktok")
 
 
 @unittest.skipUnless(HAVE_HERMES, "the driver + llm fallback")
@@ -329,7 +332,7 @@ class DriverSettingUseTests(unittest.TestCase):
         # llm_max_items=0: _cap returns [] before the enricher is even
         # built → the (exploding) llm property is never reached:
         overrides, stats = llm.enrich_map(
-            [{"_bookmark_id": "1", "name": "x",
+            [{"_saved_id": "1", "name": "x",
               "description": "d", "topics": ["t"]}],
             ctx=Ctx(), llm_max_items=0, enrich="llm")
         self.assertEqual(overrides, {})

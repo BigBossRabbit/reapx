@@ -13,7 +13,7 @@ No paid API, no LLM: pure rules, mirroring categorize_repos.py. Output is
 data/opportunities.json (gitignored) plus a compact per-item verdict list.
 
 Usage:
-  python3 assess_repos.py <new_repos.json> <opportunities.json>
+  python3 assess_repos.py <new_items.json> <opportunities.json>
 """
 import json
 import sys
@@ -90,7 +90,7 @@ def assess_opportunity(repo: dict) -> tuple:
 
 def main() -> int:
     if len(sys.argv) != 3:
-        print("Usage: python3 assess_repos.py <new_repos.json> <opportunities.json>")
+        print("Usage: python3 assess_repos.py <new_items.json> <opportunities.json>")
         return 1
 
     input_file, output_file = sys.argv[1], sys.argv[2]

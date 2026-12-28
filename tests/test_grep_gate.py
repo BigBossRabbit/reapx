@@ -24,6 +24,7 @@ only the whole-word/company forms are).
 """
 import re
 import subprocess
+import os
 import sys
 import unittest
 from pathlib import Path

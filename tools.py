@@ -5,7 +5,7 @@ string ALWAYS and NEVER raises (anything the driver throws is converted into
 a clean error JSON here), takes ``**kwargs`` for forward compatibility, and
 the schema's ``description`` is how the model decides when to call it.
 
-There is ONE pipeline tool (``reapx_import``): the plugin takes bookmark
+There is ONE pipeline tool (``reapx_import``): the plugin takes saved item
 input, never drives a browser. Settings are read from the plugin config
 only; the tool args are a fixed allowlist (``path`` / ``items`` /
 ``generate_limit`` / ``dry_run`` on the pipeline tool, read-only filters on
@@ -31,7 +31,7 @@ def _tool_error(exc: BaseException, **extra) -> str:
 
 
 def import_(args: dict, **kwargs) -> str:
-    """reapx_import — the pipeline (a bookmarks file or inline items)."""
+    """reapx_import — the pipeline (a saved-items file or inline items)."""
     try:
         from . import harvest as _harvest
         args = args or {}
@@ -39,6 +39,7 @@ def import_(args: dict, **kwargs) -> str:
         # else a model passes (harvest_mode=, enrich=, …) is ignored —
         # settings are the user's, not the call's.
         declared = {"path": "path", "items": "items",
+                    "source": "source",
                     "generate_limit": "generate_limit",
                     "dry_run": "dry_run"}
         clean = {declared[k]: v for k, v in args.items() if k in declared}
@@ -56,6 +57,8 @@ def status(args: dict, **kwargs) -> str:
         result = {"ok": True,
                   "input": "file or inline items (no browser reads)",
                   "import_dir": runtime.setting("import_dir", ""),
+                  "sources": runtime.setting(
+                      "sources", "x,youtube,instagram,tiktok"),
                   "last_run": state.get("last_run"),
                   "harvest_running": _harvest.harvest_running(),
                   "enrich": runtime.setting("enrich", "llm"),

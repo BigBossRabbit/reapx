@@ -2,7 +2,7 @@
 """test_harvest_driver.py — the end-to-end driver tests (A.13 steps 3-5).
 
 THE acceptance battery for the pipeline, all against the fixture
-``tests/fixtures/x_bookmarks.sample.json`` (4 bookmarks: an ai-ml one with a
+``tests/fixtures/saved_items.sample.json`` (4 saved items: an ai-ml one with a
 GitHub URL, a bitcoin-lightning one, an uncategorized mountain photo, a
 development-tools scraper), a pinned tmp HERMES_HOME (everything the run
 writes lands under it — never the real home, never the repo tree):
@@ -11,10 +11,8 @@ writes lands under it — never the real home, never the repo tree):
     enrich=rules: the engine files (starred/new/categorized/opportunities/
     ledger) under plugin-data are produced, nothing LLM-shaped anywhere
     (llm stats zero-error-zero-calls);
-  * **ZERO browser reads** (point 1's assert): after any run, the browser
-    chain was never imported (no fetch_x_bookmarks, no
-    reapx_browser_locator, no websocket) — the plugin reads no credential
-    store by construction;
+  * **ZERO network / subprocess use** — the run is local file processing:
+    no HTTP client and no child process is imported by the plugin;
   * **the single-flight lock** — a second concurrent run raises
     HarvestBusy (the tool hands it back as a clean error);
   * **dry_run** — load + diff only: no generation, no ledger update,
@@ -31,7 +29,7 @@ writes lands under it — never the real home, never the repo tree):
   * **register_generated_skills=false (the DEFAULT)** — files + review
     rows + registry rows, no register_skill calls; setting it true
     registers;
-  * **no bookmark text in the sqlite store** (the review rows carry the
+  * **no saved item text in the sqlite store** (the review rows carry the
     text head only; the full text stays in the engine's data files).
 """
 import importlib.util
@@ -47,11 +45,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-FIXTURE = REPO_ROOT / "tests" / "fixtures" / "x_bookmarks.sample.json"
+FIXTURE = REPO_ROOT / "tests" / "fixtures" / "saved_items.sample.json"
 
 PLUGIN_PKG = "reapx_under_test"
-HERMES_CHECKOUT = Path("/Users/fromthejump/.hermes/profiles/thanos/"
-                       "hermes-agent")
+HERMES_CHECKOUT = Path(os.environ.get("HERMES_CHECKOUT")
+                       or (Path.home() / ".hermes" / "hermes-agent"))
 
 # plugin-data (plugin_db/plugin_data_dir) needs hermes: run under the hermes
 # venv with the checkout on the path (mission-A's HAVE_HERMES pattern).
@@ -96,6 +94,18 @@ class FakeResult:
     def __init__(self, parsed=None, content_type="json"):
         self.parsed = parsed
         self.content_type = content_type
+
+
+class FakePolicy:
+    """ctx.policy stand-in: records check_read calls, answers *blocked*."""
+
+    def __init__(self, blocked=None):
+        self.blocked = blocked
+        self.seen = []
+
+    def check_read(self, path):
+        self.seen.append(path)
+        return self.blocked
 
 
 class RecordingCtx:
@@ -162,8 +172,8 @@ class HarvestDriverTests(unittest.TestCase):
         self.assertEqual(result["new_count"], 4)
         # engine files under plugin-data
         data = self.home / "plugin-data" / "reapx"
-        for name in ("x_bookmarks.json", "starred_repos.json",
-                     "new_repos.json", "categorized_repos.json",
+        for name in ("saved_items.json", "mapped_items.json",
+                     "new_items.json", "categorized_items.json",
                      "opportunities.json", "ledger.json"):
             self.assertTrue((data / name).is_file(), name)
         # the fixture's categories (the rules engine, zero LLM): 0003 (the
@@ -206,28 +216,22 @@ class HarvestDriverTests(unittest.TestCase):
         # nothing LLM-shaped
         self.assertEqual(result["llm"]["map"]["batches"], 0)
 
-    def test_zero_browser_reads(self):
-        """Point 1's assert: the plugin path never imports the browser chain
-        (reapx_browser_locator / fetch_x_bookmarks / websocket)."""
-        # a clean engine state first
-        for name in ("reapx_browser_locator", "reapx_cdp_launcher", "reapx_paths"):
-            sys.modules.pop(name, None)
-        for name in list(sys.modules):
-            if name.endswith("fetch_x_bookmarks"):
-                sys.modules.pop(name, None)
+    def test_run_imports_no_network_client(self):
+        """The plugin path is local-only: a full run adds no HTTP client and
+        no subprocess to sys.modules."""
         from reapx_under_test import harvest as h
         from reapx_under_test import _engine
         _engine._LOADED = False
+        banned = {"requests", "httpx", "aiohttp", "websocket", "http.client",
+                  "urllib.request", "subprocess"}
+        before = {m for m in sys.modules if m in banned}
         ctx = RecordingCtx(settings={"enrich": "rules",
                                      "register_generated_skills": True})
         self.plugin.runtime.set_ctx(ctx)
         result = h.run({"items": self.fixture})
         self.assertTrue(result.get("ok"), result)
-        self.assertNotIn("reapx_browser_locator", sys.modules)
-        self.assertFalse(any(m.endswith("fetch_x_bookmarks")
-                             for m in sys.modules))
-        self.assertFalse(any(m.endswith("scripts.reapx_browser_locator")
-                             for m in sys.modules))
+        after = {m for m in sys.modules if m in banned}
+        self.assertEqual(sorted(after), sorted(before))
 
     def test_second_run_is_zero_new(self):
         from reapx_under_test import harvest as h
@@ -239,7 +243,7 @@ class HarvestDriverTests(unittest.TestCase):
         second = h.run({"items": self.fixture})
         self.assertTrue(second["ok"], second)
         self.assertEqual(second["new_count"], 0)
-        self.assertIn("No new bookmarks", second["note"])
+        self.assertIn("No new saved items", second["note"])
 
     def test_dry_run_touches_nothing(self):
         from reapx_under_test import harvest as h
@@ -255,6 +259,126 @@ class HarvestDriverTests(unittest.TestCase):
         gen = data / "generated_skills"
         if gen.exists():  # no generation
             self.assertEqual(list(gen.glob("*/*/SKILL.md")), [])
+        # RETAINED (the disclosure law): the four files the note names —
+        # saved_items.json (the full import), mapped_items.json (the
+        # mapped copy), new_items.json (the new items) and run_state.json
+        # (counts only).
+        for name in ("saved_items.json", "mapped_items.json",
+                     "new_items.json", "run_state.json"):
+            self.assertTrue((data / name).is_file(), name)
+            self.assertIn(name, result["note"])
+        state = json.loads((data / "run_state.json").read_text())
+        self.assertTrue(state["last_run"]["dry_run"])
+        self.assertEqual(state["last_run"]["new_count"], 4)
+        self.assertEqual(state["last_run"]["enrichment"], "rules")
+        self.assertIn("nothing reached the model", result["note"])
+
+    def test_dry_run_llm_sees_only_map_metadata(self):
+        """The disclosure law, exact: with enrich=llm a DRY RUN makes
+        exactly ONE model call — the map stage — sending only each item's
+        {id, mapped text (<=600 chars)}. No categorize, no assess. What is
+        retained: new_items.json + the run-state summary."""
+        from reapx_under_test import harvest as h
+        llm = FakeLLM(results=[FakeResult(parsed={"items": [
+            {"id": "youtube:1000000000000000001", "name": "sample-gpt-local-runner",
+             "description": "Runs local models behind a clean CLI.",
+             "topics": ["localai", "llm", "cli"]},
+            {"id": "youtube:1000000000000000002", "name": "channel-ops-notes",
+             "description": "Channel operations notes.",
+             "topics": ["notes", "ops"]},
+            {"id": "youtube:1000000000000000003", "name": "mountain-photo-notes",
+             "description": "A pleasant photo.",
+             "topics": ["photo", "nature"]},
+            {"id": "youtube:1000000000000000004", "name": "sample-scraper-lib",
+             "description": "A scraping library.",
+             "topics": ["scraper", "crawler"]},
+        ]})])
+        ctx = RecordingCtx(settings={"enrich": "llm",
+                                     "register_generated_skills": True},
+                           llm=llm)
+        self.plugin.runtime.set_ctx(ctx)
+        result = h.run({"items": self.fixture, "dry_run": True})
+        self.assertTrue(result.get("ok"), result)
+        self.assertTrue(result["dry_run"])
+        # exactly one model call: the map stage (no categorize, no assess)
+        self.assertEqual(len(llm.calls), 1)
+        sent = json.loads(llm.calls[0]["input"][0]["text"])
+        self.assertEqual(len(sent), 4)
+        for item in sent:
+            self.assertEqual(set(item.keys()), {"id", "text"})
+            self.assertLessEqual(len(item["text"]), 600)
+        # retention: all four files named in the note
+        data = self.home / "plugin-data" / "reapx"
+        for name in ("saved_items.json", "mapped_items.json",
+                     "new_items.json", "run_state.json"):
+            self.assertTrue((data / name).is_file(), name)
+            self.assertIn(name, result["note"])
+        state = json.loads((data / "run_state.json").read_text())
+        self.assertTrue(state["last_run"]["dry_run"])
+        self.assertEqual(ctx.registered, [])
+        self.assertFalse((data / "ledger.json").exists())
+        self.assertIn("map stage sent", result["note"])
+
+    def test_file_import_outside_import_dir_is_refused(self):
+        """The owner-selected directory is the boundary for a tool call's
+        path too (the harness path, through the setting only)."""
+        from reapx_under_test import harvest as h
+        inbox = Path(self.tmp.name) / "inbox"
+        inbox.mkdir()
+        outside = Path(self.tmp.name) / "outside.json"
+        outside.write_text(json.dumps(self.fixture), encoding="utf-8")
+        self.plugin.runtime.set_ctx(RecordingCtx(
+            settings={"enrich": "rules", "import_dir": str(inbox)}))
+        result = h.run({"path": str(outside)})
+        self.assertFalse(result.get("ok"), result)
+        self.assertEqual(result["error"], "import_invalid")
+        self.assertIn("outside the owner-selected import_dir",
+                      result.get("detail", ""))
+
+    def test_inline_items_work_without_an_import_dir(self):
+        from reapx_under_test import harvest as h
+        self.plugin.runtime.set_ctx(RecordingCtx(settings={"enrich": "rules"}))
+        result = h.run({"items": self.fixture})
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(result["fetched_total"], 4)
+
+    def test_hermes_read_policy_blocks_the_import(self):
+        """ctx.policy.check_read is consulted (Hermes' file-read
+        protection) and its refusal is a clean import_invalid."""
+        from reapx_under_test import harvest as h
+        folder = Path(self.tmp.name) / "inbox2"
+        folder.mkdir()
+        (folder / "saved_items.json").write_text(
+            json.dumps(self.fixture), encoding="utf-8")
+        policy = FakePolicy("Blocked: credential store")
+        ctx = RecordingCtx(settings={"enrich": "rules",
+                                     "import_dir": str(folder)})
+        ctx.policy = policy
+        self.plugin.runtime.set_ctx(ctx)
+        result = h.run({})
+        self.assertFalse(result.get("ok"), result)
+        self.assertEqual(result["error"], "import_invalid")
+        self.assertIn("Hermes file-read protection", result.get("detail", ""))
+        self.assertEqual(len(policy.seen), 1)
+
+    def test_read_policy_failure_fails_closed(self):
+        from reapx_under_test import harvest as h
+        folder = Path(self.tmp.name) / "inbox3"
+        folder.mkdir()
+        (folder / "saved_items.json").write_text(
+            json.dumps(self.fixture), encoding="utf-8")
+        class Raising:
+            def check_read(self, path):
+                raise RuntimeError("policy unavailable")
+        ctx = RecordingCtx(settings={"enrich": "rules",
+                                     "import_dir": str(folder)})
+        ctx.policy = Raising()
+        self.plugin.runtime.set_ctx(ctx)
+        result = h.run({})
+        self.assertFalse(result.get("ok"), result)
+        self.assertEqual(result["error"], "import_invalid")
+        self.assertIn("read policy check failed",
+                      result.get("detail", ""))
 
     def test_missing_input_is_a_clean_error(self):
         """No path, no items, no import_dir = import_invalid (a clean
@@ -267,8 +391,11 @@ class HarvestDriverTests(unittest.TestCase):
 
     def test_a_missing_import_file_is_import_not_found(self):
         from reapx_under_test import harvest as h
-        self.plugin.runtime.set_ctx(RecordingCtx(settings={}))
-        result = h.run({"path": str(Path(self.tmp.name) / "nope.json")})
+        folder = Path(self.tmp.name) / "inbox-missing"
+        folder.mkdir()
+        self.plugin.runtime.set_ctx(RecordingCtx(
+            settings={"enrich": "rules", "import_dir": str(folder)}))
+        result = h.run({"path": str(folder / "nope.json")})
         self.assertFalse(result.get("ok"), result)
         self.assertEqual(result["error"], "import_not_found")
 
@@ -290,10 +417,12 @@ class HarvestDriverTests(unittest.TestCase):
 
     def test_import_accepts_a_path(self):
         from reapx_under_test import harvest as h
-        path = Path(self.tmp.name) / "bookmarks.json"
+        folder = Path(self.tmp.name) / "inbox-ok"
+        folder.mkdir()
+        path = folder / "saved_items.json"
         path.write_text(json.dumps(self.fixture), encoding="utf-8")
         self.plugin.runtime.set_ctx(RecordingCtx(
-            settings={"enrich": "rules"}))
+            settings={"enrich": "rules", "import_dir": str(folder)}))
         result = h.run({"path": str(path)})
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(result["fetched_total"], 4)
@@ -302,7 +431,7 @@ class HarvestDriverTests(unittest.TestCase):
         from reapx_under_test import harvest as h
         folder = Path(self.tmp.name) / "inbox"
         folder.mkdir()
-        (folder / "x_bookmarks.json").write_text(
+        (folder / "saved_items.json").write_text(
             json.dumps(self.fixture), encoding="utf-8")
         self.plugin.runtime.set_ctx(RecordingCtx(
             settings={"enrich": "rules", "import_dir": str(folder)}))
@@ -354,7 +483,7 @@ class HarvestDriverTests(unittest.TestCase):
         db.close()
         self.assertEqual(rows, [(0, 3)])
 
-    def test_no_bookmark_text_in_the_sqlite_store(self):
+    def test_no_saved_item_text_in_the_sqlite_store(self):
         """The review rows carry the text HEAD only (privacy: the full text
         stays in the engine's data files)."""
         from reapx_under_test import harvest as h
@@ -394,54 +523,54 @@ class HarvestDriverTests(unittest.TestCase):
         llm = FakeLLM(results=[
             # map (batch 1: all 4 items)
             FakeResult(parsed={"items": [
-                {"id": "1000000000000000001",
+                {"id": "youtube:1000000000000000001",
                  "name": "sample-gpt-local-runner",
                  "description": "Runs local models behind a clean CLI.",
                  "topics": ["localai", "llm", "cli"]},
-                {"id": "1000000000000000002",
+                {"id": "youtube:1000000000000000002",
                  "name": "channel-ops-notes",
                  "description": "Channel operations notes.",
                  "topics": ["notes", "ops"]},
-                {"id": "1000000000000000003",
+                {"id": "youtube:1000000000000000003",
                  "name": "mountain-photo-notes",
                  "description": "A pleasant photo.",
                  "topics": ["photo", "nature"]},
-                {"id": "1000000000000000004",
+                {"id": "youtube:1000000000000000004",
                  "name": "sample-scraper-lib",
                  "description": "A scraping library.",
                  "topics": ["scraper", "crawler"]},
             ]}),
             # categorize (batch 1)
             FakeResult(parsed={"items": [
-                {"id": "1000000000000000001", "category": "ai-ml",
+                {"id": "youtube:1000000000000000001", "category": "ai-ml",
                  "confidence": 0.9},           # DISAGREES (rules said
                                                 # development-tools) →
                                                 # review-only llm_override
                                                 # (the A.4.2 law), keyword
                                                 # wins
-                {"id": "1000000000000000002", "category": "bitcoin-lightning",
+                {"id": "youtube:1000000000000000002", "category": "bitcoin-lightning",
                  "confidence": 0.9},           # agrees (the clean row)
-                {"id": "1000000000000000003", "category": "travel-exploration",
+                {"id": "youtube:1000000000000000003", "category": "travel-exploration",
                  "confidence": 0.85},          # classifies the uncategorized
                                                 # (rules map-identity hit no
                                                 # keyword) → APPLIED
-                {"id": "1000000000000000004", "category": "development-tools",
+                {"id": "youtube:1000000000000000004", "category": "development-tools",
                  "confidence": 0.9},           # agrees
             ]}),
             # assess (batch 1)
             FakeResult(parsed={"items": [
-                {"id": "1000000000000000001", "integrate": True,
+                {"id": "youtube:1000000000000000001", "integrate": True,
                  "integrate_rationale": "tool-like",
                  "opportunity": None,
                  "opportunity_rationale": ""},
-                {"id": "1000000000000000002", "integrate": False,
+                {"id": "youtube:1000000000000000002", "integrate": False,
                  "integrate_rationale": "notes",
                  "opportunity": None, "opportunity_rationale": ""},
-                {"id": "1000000000000000003", "integrate": False,
+                {"id": "youtube:1000000000000000003", "integrate": False,
                  "integrate_rationale": "a photo",
                  "opportunity": "ecommerce",   # LLM-ONLY Track-B hit →
                  "opportunity_rationale": "LLM Track-B candidate"},
-                {"id": "1000000000000000004", "integrate": False,
+                {"id": "youtube:1000000000000000004", "integrate": False,
                  "integrate_rationale": "LLM says no (rules said yes)",
                  "opportunity": None, "opportunity_rationale": ""},
             ]}),
@@ -456,7 +585,7 @@ class HarvestDriverTests(unittest.TestCase):
         data = self.home / "plugin-data" / "reapx"
 
         # THE FUSION — keyword hits always win:
-        cats = json.loads((data / "categorized_repos.json").read_text())
+        cats = json.loads((data / "categorized_items.json").read_text())
         by_name = {}
         for cat, repos in cats["categories"].items():
             for r in repos:
@@ -501,7 +630,7 @@ class HarvestDriverTests(unittest.TestCase):
         from reapx_under_test import skills_out
         review = skills_out.review_rows()
         by_key = {i["id"]: i for i in review["items"]}
-        gpt = by_key["tweet:1000000000000000001"]
+        gpt = by_key["saved:youtube:1000000000000000001"]
         self.assertEqual(gpt["engine"], "llm")
         # the LLM-vs-keyword DISAGREEMENT (it said ai-ml, the keyword said
         # development-tools) ORs into llm_override — the A.4.2
@@ -511,17 +640,17 @@ class HarvestDriverTests(unittest.TestCase):
         self.assertEqual(gpt["integrate"], True)  # union (both said yes)
         self.assertEqual(gpt["opportunity"], "ai-integration")  # the RULES
         # the clean row — the LLM agreed on every axis → nothing flagged:
-        notes = by_key["tweet:1000000000000000002"]
+        notes = by_key["saved:youtube:1000000000000000002"]
         self.assertEqual(notes["category"], "bitcoin-lightning")  # keyword
         self.assertFalse(notes["llm_override"])
         self.assertFalse(notes["integrate"])
         # the LLM Track-B hit (ecommerce) = review-only:
-        photo = by_key["tweet:1000000000000000003"]
+        photo = by_key["saved:youtube:1000000000000000003"]
         self.assertEqual(photo["category"], "travel-exploration")  # APPLIED
         self.assertTrue(photo["llm_override"])   # the LLM Track-B hit
         self.assertIsNone(photo["opportunity"])  # rules verdict (None)
         # the LLM-false on a rules-true integrate = flagged (fusion floor):
-        scraper = by_key["tweet:1000000000000000004"]
+        scraper = by_key["saved:youtube:1000000000000000004"]
         self.assertTrue(scraper["integrate"])  # keyword floor (union)
         self.assertTrue(scraper["llm_override"])
         # opportunities_only surfaces the flagged + rules-opportunity rows
@@ -536,10 +665,10 @@ class HarvestDriverTests(unittest.TestCase):
         for key, row in ledger["items"].items():
             self.assertIn("opportunity", row)
         self.assertEqual(
-            ledger["items"]["tweet:1000000000000000001"]["opportunity"],
+            ledger["items"]["saved:youtube:1000000000000000001"]["opportunity"],
             "ai-integration")                    # the RULES verdict
         self.assertIsNone(
-            ledger["items"]["tweet:1000000000000000003"]["opportunity"])
+            ledger["items"]["saved:youtube:1000000000000000003"]["opportunity"])
         ledger_opps = [r.get("opportunity")
                        for r in ledger["items"].values()]
         self.assertNotIn("ecommerce", ledger_opps)  # LLM-only → absent

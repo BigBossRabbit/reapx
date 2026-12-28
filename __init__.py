@@ -1,7 +1,8 @@
-"""ReapX — the X-bookmarks → Hermes skills plugin (root package).
+"""ReapX — the saved/liked/bookmarked items → Hermes skills plugin
+(X, YouTube, Instagram, TikTok; one plugin, separately selectable sources).
 
 ``register(ctx)`` is the whole plugin surface Hermes loads (A.2.4). Its
-contract, proven by the mission-C probe (scratch/reapx-probe) and enforced by
+contract, proven by the mission-C probe (the build probe) and enforced by
 ``hermes plugins validate`` (the recording-stub probe) and ``doctor`` (the
 network-blocked runtime):
 
@@ -25,16 +26,16 @@ network-blocked runtime):
     register()-time ``skills_out.register_all()`` scan of the plugin_db
     registry remains the guaranteed next-session form.
 
-INPUT ONLY. The plugin never reads a browser credential store: bookmarks
-arrive as a file the user points at, or as inline items the AGENT collected
-through the host's own browser tool. The ``scripts/`` browser machinery
-(fetch_x_bookmarks, reapx_browser_locator, reapx_cdp_launcher) is the
-standalone path; nothing in this package imports it at any time.
+INPUT ONLY, LOCAL ONLY. The plugin never reads a browser profile or any
+credential store: saved items arrive as a file inside the owner-selected
+import_dir (a platform export or a saved_items JSON) or as inline items the AGENT
+collected through the host's own browser tool. The plugin imports no
+network client and starts no subprocess — every stage is local file
+processing.
 
-One tree, two install shapes (A.12): the same repo keeps working as the
-standalone skill-pipeline (``bash scripts/daily_sync.sh``, the Makefile
-targets, ``tests/run_smoke.sh``, ``scripts/run_reapx_3day.sh`` cron) —
-nothing a standalone user runs changes, breaks, or requires Hermes.
+One tree, two shapes (A.12): the same engine also runs from the repo as a
+plain CLI (``python3 scripts/<stage>.py --data-dir <dir>``) with no Hermes
+required.
 """
 from __future__ import annotations
 
@@ -63,7 +64,7 @@ def register(ctx) -> None:
             runtime.AUX_TASK,
             display_name="ReapX Enricher",
             description="Map/categorize/assess enrichment for the ReapX "
-                        "import (bookmark text → skill metadata). Follows "
+                        "import (saved item text → skill metadata). Follows "
                         "your active model until you pin one.",
             inherit_from="compression",
             defaults={"timeout": 60},
@@ -127,7 +128,7 @@ def register(ctx) -> None:
     except Exception:
         log.warning("reapx: on_unload registration failed", exc_info=True)
 
-    # 6. the cron-surface replacement for run_reapx_3day.sh (A.10 gap 8):
+    # 6. the cron-surface replacement for the optional automation blueprint (A.10 gap 8):
     #    an Automation Blueprint (keys namespaced reapx:harvest; the
     #    operator must explicitly schedule it; jobs outlive the plugin; no
     #    manifest capability needed). The prompt is non-interactive by
@@ -135,8 +136,8 @@ def register(ctx) -> None:
     #    browser and no conversation.
     try:
         ctx.register_automation_blueprint(
-            "harvest", title="ReapX import", category="skills",
-            description="Every 3 days: import new X bookmarks (the file in "
+            "import", title="ReapX import", category="skills",
+            description="Every 3 days: import new saved items (the file in "
                         "the import_dir setting), assess them, generate "
                         "skills. Non-interactive; fails clean.",
             schedule_template="0 6 */3 * *",

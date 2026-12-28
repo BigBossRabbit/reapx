@@ -1,8 +1,8 @@
 ---
 name: {{ skill_name }}
-description: "{{ skill_description }}"
+description: {{ skill_description | tojson }}
 version: {{ version }}
-author: "{{ author }}"
+author: {{ author | tojson }}
 license: {{ license }}
 tags: {{ tags | tojson }}
 related_skills: {{ related_skills | tojson }}
@@ -22,7 +22,7 @@ skill_view("reapx:{{ skill_name }}")
 
 Every generated skill is also listed by the `reapx_status` tool (namespaced
 `reapx:<name>`), and appears in `skills_list` and the skills index after the
-harvest that generated it.
+import that generated it.
 
 ## 🌟 Features
 

@@ -5,12 +5,13 @@ Covers the three behaviours that matter:
   (a) cold start: an empty ledger reports every item as NEW
   (b) idempotency: after recording, a re-diff reports 0 NEW
   (c) partial: recording only some items leaves the rest NEW
-  (d) identity: GitHub id/full_name and _bookmark_id keys are stable
+  (d) identity: GitHub id/full_name and _saved_id keys are stable
 
 Runs in-process against the repo's own scripts/ledger.py. Exits 0 only if all
 assertions pass.
 """
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -42,7 +43,7 @@ def make_repos():
          "description": "an ai agent cli tool", "stargazers_count": 500},
         {"id": 2, "full_name": "owner/beta", "name": "beta",
          "description": "bitcoin lightning wallet", "stargazers_count": 2000},
-        {"_bookmark_id": "tweet-abc", "name": "bookmark-one",
+        {"_saved_id": "saved-abc", "name": "saved-one",
          "description": "a logistics thread", "stargazers_count": 0},
     ]
 
@@ -73,8 +74,8 @@ def main():
     check("identity: id key stable", k1 == k2 and k1 == "id:1")
 
     k3 = ledger.item_key(repos[2])
-    k4 = ledger.item_key({"_bookmark_id": "tweet-abc", "name": "bookmark-one"})
-    check("identity: _bookmark_id key stable", k3 == k4 and k3 == "tweet:tweet-abc")
+    k4 = ledger.item_key({"_saved_id": "saved-abc", "name": "saved-one"})
+    check("identity: _saved_id key stable", k3 == k4 and k3 == "saved:saved-abc")
 
     # (e) save/load round-trip preserves items
     with tempfile.TemporaryDirectory() as td:

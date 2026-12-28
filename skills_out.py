@@ -28,7 +28,7 @@ Where generated skills live and how they become the agent's:
      never registered.
   2. Same source_key → same skill_name → idempotent (content-unchanged skip
      in the generator; ``last_seen`` bumps).
-  3. Same skill_name, different source_key (two bookmarks slug to the same
+  3. Same skill_name, different source_key (two saved items slug to the same
      name): the second gets a deterministic suffix —
      ``skill_name + "-" + sha256(source_key)[:6]`` — resolved BEFORE the
      generate stage runs (the name is the generator's input), so files,
@@ -39,11 +39,13 @@ Where generated skills live and how they become the agent's:
   5. Never collides with built-ins/user skills: namespacing.
 
 ``register_generated_skills: false`` still writes files + registry rows
-(reviewable via reapx_review) but never calls ``ctx.register_skill``.
+(reviewable via reapx_review) but never calls ``ctx.register_skill``;
+turning the setting on registers every reviewed registry row at the next
+plugin load (``register_all`` gates on the setting alone).
 
 Nothing here imports hermes at module level (``plugin_data_dir`` /
 ``plugin_db`` are imported lazily inside the functions). SQLite rows hold
-plain assessment data only — no bookmark text (the text stays in the
+plain assessment data only — no saved item text (the text stays in the
 engine's data files under plugin-data; review rows carry the text head for
 the reapx_review surface).
 """
@@ -137,9 +139,9 @@ def safe_skill_name(name: str) -> str:
 
 
 def item_source_key(item: dict) -> str:
-    """The ledger's identity key (tweet:<id> for mapped bookmarks)."""
-    if item.get("_bookmark_id"):
-        return f"tweet:{item['_bookmark_id']}"
+    """The ledger's identity key (saved:<id> for mapped saved items)."""
+    if item.get("_saved_id"):
+        return f"saved:{item['_saved_id']}"
     if item.get("id") is not None:
         return f"id:{item['id']}"
     if item.get("name"):
@@ -189,8 +191,16 @@ def _frontmatter_description(skill_md: Path) -> str:
     m = re.search(r"^---\s*\n(.*?)\n---", text, re.DOTALL)
     if not m:
         return ""
-    d = re.search(r"^description:\s*\"?(.+?)\"?\s*$", m.group(1), re.MULTILINE)
-    return (d.group(1) if d else "")[:400]
+    d = re.search(r"^description:\s*(.+?)\s*$", m.group(1), re.MULTILINE)
+    if not d:
+        return ""
+    raw = d.group(1).strip()
+    if raw.startswith('"'):  # the template writes the value with | tojson
+        try:
+            return str(json.loads(raw))[:400]
+        except Exception:
+            return raw.strip('"')[:400]
+    return raw[:400]
 
 
 # ── register_all: the register()-time startup scan (A.7.2.1, A.7.4.1) ────────
@@ -200,10 +210,31 @@ def register_all(ctx) -> int:
     """The startup scan: register every registry row (the authoritative
     index) whose SKILL.md exists on disk. Orphaned files on disk are
     reported, never registered. THE GUARANTEED FORM (probe run 1 P5 + run 2:
-    a fresh process re-registers everything generated before it)."""
+    a fresh process re-registers everything generated before it).
+
+    The CURRENT ``register_generated_skills`` setting is the switch and the
+    ONLY gate: while it is on, every registry row with a SKILL.md on disk
+    registers — including the rows written while the setting was off (the
+    review-then-register flow: read the generated files in
+    ``reapx_review``, turn the setting on, and the reviewed skills register
+    at the next plugin load). ``registered=0`` is a row written while the
+    setting was off, never an opt-out. While the setting is off NOTHING
+    registers and the ``registered`` column is cleared, so it always states
+    what the host currently holds. ``rel_path`` may hold the SKILL.md file
+    path (current) or its directory (rows written before the path fix);
+    both resolve.
+    """
     db = _db()
     _init_db(db)
     root = gen_root()
+    # The CURRENT setting is the gate. Read it from the ctx this scan was
+    # handed (the same PluginContext the host captured at register() time —
+    # tests pass one directly) so a settings read can never crash the scan
+    # and an unconfigured plugin behaves the same as a missing ctx.
+    try:
+        setting_on = bool(ctx.get_config("register_generated_skills", False))
+    except Exception:
+        setting_on = False
     registered = 0
     orphans = []
     rows = list(db.execute(
@@ -211,18 +242,33 @@ def register_all(ctx) -> int:
         "ORDER BY first_seen, skill_name"))
     for skill_name, source_key, rel_path, want_registered in rows:
         skill_md = root / rel_path
+        if skill_md.is_dir():  # a pre-fix row stored the directory
+            skill_md = skill_md / "SKILL.md"
         if not skill_md.is_file():
             orphans.append(rel_path)
             continue
-        if not want_registered:
+        if not setting_on:
             continue
+        # The setting is on: register the reviewed rows too. registered=0
+        # means "written while the setting was off", not "the user said no".
         try:
             ctx.register_skill(skill_name, skill_md,
                                _frontmatter_description(skill_md))
             registered += 1
+            if not want_registered:
+                db.execute("UPDATE skills SET registered=1 "
+                           "WHERE skill_name=?", (skill_name,))
         except Exception as exc:  # never fail the load on one skill
             runtime.log.warning("reapx: startup register_skill(%r) -> %r",
                                 skill_name, exc)
+    if not setting_on:
+        # Nothing registers while the setting is off: record that truth so
+        # the registered column (and status()) never claim otherwise.
+        try:
+            db.execute("UPDATE skills SET registered=0 WHERE registered=1")
+        except Exception:
+            pass
+    db.commit()
     if orphans:
         runtime.log.warning("reapx: %d orphaned generated skill file(s) on "
                             "disk (not in the registry, not registered): %s",
@@ -269,12 +315,14 @@ def write_and_register(ctx, items, categories, assess_data, llm_map, llm_cat,
                 continue
             p = Path(category) / safe_skill_name(candidate)
             if (root / p / "SKILL.md").is_file():
-                rel_path = p.as_posix()
+                # The registry stores the ACTUAL SKILL.md path — the file
+                # register_all opens on reload, never its directory.
+                rel_path = (p / "SKILL.md").as_posix()
                 break
         if rel_path is None:
             p = Path(category) / skill_name
             if (root / p / "SKILL.md").is_file():
-                rel_path = p.as_posix()
+                rel_path = (p / "SKILL.md").as_posix()
         generated = rel_path is not None
 
         # ── the review row (the human-in-the-loop surface) ────────────────
@@ -339,7 +387,7 @@ def write_and_register(ctx, items, categories, assess_data, llm_map, llm_cat,
                 "skill_name=excluded.skill_name, "
                 "generated=excluded.generated",
                 (key, now,
-                 str(item.get("_bookmark_id") or item.get("id") or ""),
+                 str(item.get("_saved_id") or item.get("id") or ""),
                  str(item.get("author")
                       or (item.get("owner") or {}).get("login") or ""),
                  (item.get("description") or "")[:160], category,
@@ -372,6 +420,9 @@ def write_and_register(ctx, items, categories, assess_data, llm_map, llm_cat,
             db.rollback()
             continue
         if not register_skills:
+            # registered=0: written while the setting was off. Turning the
+            # setting on registers it at the next plugin load (register_all
+            # gates on the setting alone — the row is not an opt-out).
             continue
         skill_md = root / rel_path
         try:

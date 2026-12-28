@@ -1,0 +1,123 @@
+"""source_x.py — the X (Twitter) bookmarks source for ReapX.
+
+The documented ``reapx_bookmarks`` shape (the standalone fetcher's output, an
+export the user points at, or an inline array the agent collected through
+Hermes's own browser tool):
+
+    [{"id": "1234567890", "author": "someone", "text": "tweet text",
+      "created_at": "2026-11-01T09:00:00Z", "urls": ["https://..."]}]
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+NAME = "x"
+
+URL_RE_HINT = ("x.com/", "twitter.com/")
+
+
+class ImportValidationError(ValueError):
+    """An X bookmarks file/array is not a valid reapx_bookmarks payload."""
+
+
+def normalize_item(idx: int, item) -> dict:
+    """Validate one bookmark and return its normalized copy."""
+    if not isinstance(item, dict):
+        raise ImportValidationError(
+            f"items[{idx}] must be an object, got {type(item).__name__}")
+    raw_id = item.get("id")
+    if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+        raw_id = str(raw_id)
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        raise ImportValidationError(
+            f"items[{idx}].id must be a non-empty string "
+            f"(the tweet/bookmark id)")
+    author = item.get("author", "")
+    if not isinstance(author, str):
+        raise ImportValidationError(f"items[{idx}].author must be a string")
+    text = item.get("text")
+    if text is None:
+        text = item.get("caption")
+    if text is None:
+        text = ""
+    if not isinstance(text, str):
+        raise ImportValidationError(
+            f"items[{idx}].text must be a string, got {type(text).__name__}")
+    created = item.get("created_at")
+    if created is not None and not isinstance(created, str):
+        raise ImportValidationError(
+            f"items[{idx}].created_at must be an ISO string or absent")
+    urls = item.get("urls") or []
+    if not isinstance(urls, list) or any(not isinstance(u, str) for u in urls):
+        raise ImportValidationError(
+            f"items[{idx}].urls must be an array of strings")
+    if not text.strip() and not urls:
+        raise ImportValidationError(
+            f"items[{idx}] needs text or urls so the skill has a name")
+    return {
+        "id": raw_id.strip(),
+        "author": author.strip(),
+        "text": text,
+        "created_at": created,
+        "urls": [u.strip() for u in urls if u.strip()],
+        "url": (f"https://x.com/{author.strip()}/status/{raw_id.strip()}"
+                if author.strip() else ""),
+    }
+
+
+def load_items(items) -> list:
+    """Inline items -> validated normalized items."""
+    if not isinstance(items, list):
+        raise ImportValidationError(
+            f"expected a JSON array of saved items, got {type(items).__name__}")
+    return [normalize_item(idx, it) for idx, it in enumerate(items)]
+
+
+def parse_file(text: str, filename: str = "") -> list:
+    """Parse one X bookmarks JSON file (an array of bookmarks)."""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ImportValidationError(
+            f"import file is not valid JSON: {exc}") from exc
+    if isinstance(data, dict):
+        for key in ("bookmarks", "items", "data"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+    return load_items(data)
+
+
+def detect(text: str, filename: str = "") -> bool:
+    """Does this file look like an X bookmarks array?"""
+    fn = str(filename).lower()
+    if "bookmark" in fn or "tweet" in fn or "x_bookmarks" in fn:
+        return True
+    stripped = text.lstrip()
+    if stripped[:1] not in "[{":
+        return False
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return False
+    if isinstance(data, dict):
+        for key in ("bookmarks", "items", "data"):
+            if isinstance(data.get(key), list):
+                data = data[key]
+                break
+    if not isinstance(data, list) or not data:
+        return False
+    return all(isinstance(e, dict) and "id" in e and "text" in e
+               and "title" not in e and "caption" not in e for e in data)
+
+
+def detect_item(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    if "title" in item or "caption" in item or "hashtags" in item:
+        return False
+    url = str(item.get("url") or "").lower()
+    if any(h in url for h in URL_RE_HINT):
+        return True
+    return "text" in item and "id" in item and "author" in item

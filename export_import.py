@@ -1,85 +1,236 @@
-"""export_import.py — the export-mode input layer (spec A.5.3).
+"""export_import.py — the input layer for ReapX (multi-source).
 
-Export mode is the strict-R11 fallback: zero browser reads, zero cookies —
-the plugin works from a user-supplied bookmarks file (or an inline array the
-agent collected itself through its own, already-consented browser surface).
+ReapX reads saved-item DATA only: never a browser profile, never a cookie
+store, no platform API keys. Items arrive one of two ways:
 
-v1.0 supports exactly the documented ``reapx_bookmarks`` format (the fetcher's
-own output schema). An ``x_export`` adapter (the X "download your data"
-bookmarks file) is a RESERVED name in the tool schema only — it gets written
-against a real verified layout, never a guess (spec open item 5).
+  * ``items`` — an inline array the AGENT collected through the host's own
+    browser tool (the host owns that consent and its own session), in the
+    normalized shape of one of the enabled sources;
+  * ``path`` — a file INSIDE the owner-selected ``import_dir`` directory
+    (the plugin setting; a path outside it — symlinks resolved — is refused
+    by :func:`resolve_import_path`), in any enabled source's export shape.
+
+Sources (each a separate parser module; the ``sources`` setting selects
+which are enabled — every source is separately selectable):
+
+  * ``x``          — X (Twitter) bookmarks (``reapx_bookmarks`` array)
+  * ``youtube``    — Takeout ``Liked videos.csv``, Activity JSON, URL list,
+                     ``saved_items.json``
+  * ``instagram``  — "Download your information" ``saved_posts.json``,
+                     URL list, ``saved_items.json``
+  * ``tiktok``     — ``user_data_tiktok.json`` (saved + liked video sections
+                     ONLY), TXT export lines, URL list, ``saved_items.json``
+
+Every normalized item carries ``source`` and its identity is source-qualified
+downstream (``_saved_id = "<source>:<id>"``), so the same raw id on two
+sources is two separate items in the ledger and in the skills registry.
+
+Nothing is guessed silently: a file that yields no usable items raises
+ImportValidationError, and every item is validated before it enters the
+pipeline.
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
+
+from . import source_instagram, source_tiktok, source_x, source_youtube
+
+# The source registry. Order is the auto-detect order for inline items.
+SOURCES = {
+    "x": source_x,
+    "youtube": source_youtube,
+    "instagram": source_instagram,
+    "tiktok": source_tiktok,
+}
+DEFAULT_SOURCES = ("x", "youtube", "instagram", "tiktok")
+
+_SOURCE_ERRORS = tuple({m.ImportValidationError for m in SOURCES.values()}) \
+    or (ValueError,)
 
 
 class ImportValidationError(ValueError):
-    """A bookmarks file/array is not a valid reapx_bookmarks payload."""
+    """A saved-items input is not a usable payload for any enabled source."""
 
 
-def _validate_item(idx: int, item) -> None:
-    if not isinstance(item, dict):
-        raise ImportValidationError(
-            f"items[{idx}] must be an object, got {type(item).__name__}")
-    item_id = item.get("id")
-    if not isinstance(item_id, str) or not item_id.strip():
-        raise ImportValidationError(
-            f"items[{idx}].id must be a non-empty string "
-            f"(the tweet/bookmark id)")
-    if not isinstance(item.get("author", ""), str):
-        raise ImportValidationError(f"items[{idx}].author must be a string")
-    if not isinstance(item.get("text", ""), str):
-        raise ImportValidationError(f"items[{idx}].text must be a string")
-    created = item.get("created_at")
-    if created is not None and not isinstance(created, str):
-        raise ImportValidationError(
-            f"items[{idx}].created_at must be an ISO string or absent")
-    urls = item.get("urls", [])
-    if not isinstance(urls, list) or any(not isinstance(u, str) for u in urls):
-        raise ImportValidationError(
-            f"items[{idx}].urls must be an array of strings")
+def enabled_sources(value=None) -> list:
+    """Parse the ``sources`` setting (a comma-separated list of source names)
+    into the ordered list of enabled sources.
+
+    ``None`` (no setting read) = every source. An empty value = NO source
+    enabled (file imports are refused until the user names one). ``all`` =
+    every source. Unknown names are ignored.
+    """
+    if value is None:
+        return list(DEFAULT_SOURCES)
+    if isinstance(value, (list, tuple)):
+        parts = [str(v).strip().lower() for v in value]
+    else:
+        parts = [p.strip().lower()
+                 for p in str(value).replace(";", ",").split(",")]
+    names = [p for p in parts if p]
+    if "all" in names:
+        return list(DEFAULT_SOURCES)
+    return [n for n in DEFAULT_SOURCES if n in names]
 
 
-def validate_bookmarks(items) -> list:
-    """Validate a reapx_bookmarks array (list of {id, author, text,
-    created_at?, urls}); returns it; raises ImportValidationError."""
+def resolve_import_path(path, import_dir, check_read=None) -> Path:
+    """Admit ONE file import (the path guard).
+
+    The owner-selected directory — the ``import_dir`` plugin setting, which
+    only the user edits in the plugin settings (a tool call can never set
+    it) — is the boundary. The path must resolve INSIDE it: a relative path
+    is taken inside the directory, every symlink is followed
+    (``resolve(strict=True)``) and the resolved location is compared against
+    the resolved directory, so ``..`` and a symlink pointing out both fail.
+    With no directory configured, file imports are refused outright (inline
+    ``items`` need no folder).
+
+    ``check_read`` is the host's own read guard (Hermes' file-read
+    protection via ``ctx.policy.check_read``: credential stores, ``.env``
+    files, ...). Any non-empty answer refuses the read. ``None`` = the host
+    exposes no policy facade (older Hermes / unit stubs).
+    """
+    raw_dir = str(import_dir or "").strip()
+    if not raw_dir:
+        raise ImportValidationError(
+            "file imports need the owner-selected import_dir setting: set "
+            "it in the plugin settings (Plugins -> this plugin -> "
+            "import_dir), then pass a path inside it — or pass inline items")
+    root = Path(raw_dir).expanduser()
+    try:
+        root_real = root.resolve(strict=True)
+    except OSError as exc:
+        raise ImportValidationError(
+            f"import_dir is not readable: {root} ({exc})") from exc
+    if not root_real.is_dir():
+        raise ImportValidationError(
+            f"import_dir is not a directory: {root_real}")
+    candidate = Path(str(path)).expanduser()
+    if not candidate.is_absolute():
+        candidate = root_real / candidate
+    try:
+        real = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise ImportValidationError(
+            f"import file not found: {candidate} ({exc})") from exc
+    if real == root_real or not real.is_relative_to(root_real):
+        raise ImportValidationError(
+            f"import file is outside the owner-selected import_dir "
+            f"({root_real}): {path}")
+    if check_read is not None:
+        blocked = check_read(str(real))
+        if blocked:
+            raise ImportValidationError(
+                f"import file refused by Hermes file-read protection: "
+                f"{blocked}")
+    return real
+
+
+def _stamp(items: list, name: str) -> list:
+    return [dict(item, source=name) for item in items]
+
+
+def _load_file(path, import_dir, check_read, enabled: list, source):
+    file_path = resolve_import_path(path, import_dir, check_read)
+    try:
+        text = file_path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ImportValidationError(
+            f"import file {file_path} is not UTF-8 text: {exc}") from exc
+    if source is not None:
+        candidates = [source]
+    else:
+        candidates = [n for n in enabled
+                      if SOURCES[n].detect(text, file_path.name)]
+        if not candidates:
+            candidates = list(enabled)
+    if not candidates:
+        raise ImportValidationError(
+            "no source is enabled: name at least one in the sources setting "
+            f"({', '.join(DEFAULT_SOURCES)})")
+    problems = []
+    for name in candidates:
+        module = SOURCES[name]
+        try:
+            items = module.parse_file(text, file_path.name)
+        except _SOURCE_ERRORS as exc:
+            problems.append(f"{name}: {exc}")
+            continue
+        return _stamp(items, name)
+    raise ImportValidationError(
+        "no enabled source could parse this file — " + "; ".join(problems))
+
+
+def _item_source(item, enabled: list, source) -> str:
+    """The source of one inline item: the explicit arg, the item's own
+    ``source`` field, else shape detection over the enabled sources."""
+    if source is not None:
+        return source
+    claimed = item.get("source") if isinstance(item, dict) else None
+    if isinstance(claimed, str) and claimed.strip():
+        name = claimed.strip().lower()
+        if name not in SOURCES:
+            raise ImportValidationError(
+                f"unknown source {claimed!r}; known sources: "
+                f"{', '.join(DEFAULT_SOURCES)}")
+        if name not in enabled:
+            raise ImportValidationError(
+                f"source {name!r} is not enabled in the sources setting "
+                f"({', '.join(enabled) or 'none'})")
+        return name
+    for name in enabled:
+        if SOURCES[name].detect_item(item):
+            return name
+    raise ImportValidationError(
+        "this item matches no enabled source "
+        f"({', '.join(enabled) or 'none'}) — pass source= or add its "
+        f"\"source\" field ({', '.join(DEFAULT_SOURCES)})")
+
+
+def _load_items(items, enabled: list, source) -> list:
     if not isinstance(items, list):
         raise ImportValidationError(
-            f"expected a JSON array of bookmarks, got {type(items).__name__}")
+            f"expected a JSON array of saved items, got "
+            f"{type(items).__name__}")
+    out = []
     for idx, item in enumerate(items):
-        _validate_item(idx, item)
-    return items
+        if not isinstance(item, dict):
+            raise ImportValidationError(
+                f"items[{idx}] must be an object, got {type(item).__name__}")
+        name = _item_source(item, enabled, source)
+        module = SOURCES[name]
+        try:
+            out.append(dict(module.normalize_item(idx, item), source=name))
+        except _SOURCE_ERRORS as exc:
+            raise ImportValidationError(str(exc)) from exc
+    return out
 
 
-def load_bookmarks_file(path) -> list:
-    """Load + schema-validate a reapx_bookmarks file (A.5.3: produced by the
-    standalone fetcher run once, any machine with the logged-in browser, or
-    anything else that can produce the array)."""
-    file_path = Path(path).expanduser()
-    if not file_path.is_file():
-        raise ImportValidationError(f"import file not found: {file_path}")
-    try:
-        items = json.loads(file_path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise ImportValidationError(
-            f"import file {file_path} is not a reapx_bookmarks array: "
-            f"{exc}") from exc
-    return validate_bookmarks(items)
+def load(path=None, items=None, import_dir=None, check_read=None,
+         sources=None, source=None) -> list:
+    """Exactly one of path/items (path wins); a validated saved-items list.
 
-
-def load_items(items) -> list:
-    """Schema-validate an inline bookmark array (agent-mediated harvest: the
-    agent collected the bookmarks through its own browser surface)."""
-    return validate_bookmarks(items)
-
-
-def load(path=None, items=None) -> list:
-    """Exactly one of path/items (path wins); a validated x_bookmarks list."""
+    File imports are limited to the owner-selected ``import_dir`` (see
+    :func:`resolve_import_path`); inline ``items`` need no folder.
+    ``sources`` is the ``sources`` setting value; ``source`` forces one
+    enabled source for this call.
+    """
+    enabled = enabled_sources(sources)
+    if source is not None:
+        name = str(source).strip().lower()
+        if name not in SOURCES:
+            raise ImportValidationError(
+                f"unknown source {source!r}; known sources: "
+                f"{', '.join(DEFAULT_SOURCES)}")
+        if name not in enabled:
+            raise ImportValidationError(
+                f"source {name!r} is not enabled in the sources setting "
+                f"({', '.join(enabled) or 'none'})")
+        source = name
     if path:
-        return load_bookmarks_file(path)
+        return _load_file(path, import_dir, check_read, enabled, source)
     if items is not None:
-        return load_items(items)
+        return _load_items(items, enabled, source)
     raise ImportValidationError(
-        "reapx_import needs a bookmark file (path) or an inline array (items)")
+        "reapx_import needs a saved-items file (path) or an inline "
+        "array (items)")

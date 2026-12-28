@@ -1,24 +1,31 @@
 # plugin.yaml — ReapX (manifest v2)
 name: reapx
-version: 1.0.0                 # matches the pinned code + the catalog entry's quoted version
+version: 1.1.0
 manifest_version: 2
 api_version: 1
 license: MIT
 author: BigBossRabbit
 homepage: https://github.com/BigBossRabbit/reapx
-tags: [skills, x, bookmarks, export, automation]
+tags: [skills, youtube, instagram, tiktok, x, bookmarks, likes, export, automation]
 
 description: >-
-  Turn X (Twitter) bookmarks into ready-to-load Hermes skills. The plugin takes
-  bookmark DATA, never a browser session: an inline array the agent collected
-  with Hermes's own browser tool (with the user's consent), or a bookmarks file
-  the user points at — the plugin itself reads no cookie store and needs no X
-  API key. Incremental via a persistent seen-ledger, two-track assessed
-  (integrate-into-makeup + business-opportunity), with optional LLM enrichment
-  of the map / categorize / assess stages through the host (ctx.llm) — zero
-  keys, zero credentials in the plugin, and a deterministic rules fallback.
-  Skills land in reapx_review first; registering them is a setting, off by
-  default.
+  Turn the things you saved, liked or bookmarked on X, YouTube, Instagram and
+  TikTok into ready-to-load Hermes skills — ONE plugin, four separately
+  selectable sources (the `sources` setting: x, youtube, instagram, tiktok;
+  each has its own parser and keeps its own identity, `<source>:<id>`, so the
+  same raw id on two sources stays two items). The plugin takes saved-item
+  DATA, never a browser session: an inline array the agent collected with
+  Hermes's own browser tool (with the user's consent), or an export file
+  inside the owner-selected `import_dir` (X bookmarks JSON, YouTube Takeout
+  Liked videos CSV / Activity JSON, Instagram saved_posts.json, TikTok
+  user_data_tiktok.json saved + liked video sections, or a normalized
+  saved_items.json). It reads no cookie store and needs no platform API key
+  or OAuth client. Incremental via a persistent seen-ledger, two-track
+  assessed (integrate-into-makeup + business-opportunity), with optional LLM
+  enrichment of the map / categorize / assess stages through the host
+  (ctx.llm) — zero keys, zero credentials in the plugin, and a deterministic
+  rules fallback. Generated skills are written for review and registered
+  only when you switch registration on.
 
 # R06: must list EXACTLY what register() registers (hermes plugins validate
 # fails the entry otherwise; "N tools" chips come from here).
@@ -31,33 +38,43 @@ provides_hooks: []             # v1 registers no hooks
 
 # R14: honest SemVer floor — the oldest hermes-agent this was validated
 # against (plugin_llm ctx.llm incl. register_auxiliary_task, manifest v2,
-# config_schema settings forms, register_skill namespacing). Same value goes
-# in the catalog entry plugin-catalog/reapx.yaml.
+# config_schema settings forms, register_skill namespacing).
 requires_hermes: ">=0.22.6"
 
-# R11: ReapX needs NO credentials at all. No requires_env. The plugin reads no
-# browser profile, no keychain, no .env. The LLM runs host-owned via ctx.llm.
-# This field is intentionally absent.
+# R11: ReapX needs NO credentials at all. No requires_env. The plugin
+# reads no browser profile, no keychain, no .env, no platform account. The LLM
+# runs host-owned via ctx.llm. This field is intentionally absent.
 
-# R10: floors + upper bounds; the PLUGIN-path subset only. NOTE vs
-# requirements.txt (the STANDALONE list): websocket-client, PyYAML, requests
-# and cryptography belong to the standalone browser scripts, which the plugin
-# never imports. The plugin path needs exactly jinja2 (generate_skills).
+# R10: floors + upper bounds; the PLUGIN-path subset only. The plugin path
+# needs exactly jinja2 (generate_skills).
 python_dependencies:
   - "jinja2>=3.0,<4"           # templating (generate_skills)
 
-# Every setting lands in plugins.entries.reapx.settings.* and renders as the
-# Desktop Settings form. These are read from the plugin CONFIG ONLY — a tool
-# call cannot change them.
+# Every setting lands in plugins.entries.reapx.settings.* and renders as
+# the Desktop Settings form. These are read from the plugin CONFIG ONLY — a
+# tool call cannot change them.
 config_schema:
   import_dir:
     type: str
     default: ""
     label: Import directory
     description: >-
-      Default directory reapx_import reads x_bookmarks.json from when no
-      path/items is passed (the file a scheduled run uses). Empty = no
-      default; then a call must supply path or items.
+      Owner-selected directory for ALL file imports: a path passed to
+      reapx_import must resolve inside it (symlinks followed, Hermes
+      file-read protections applied on top), and a call with no path/items
+      reads saved_items.json from it (the file a scheduled run uses).
+      Empty = file imports are refused; inline items still work.
+  sources:
+    type: str
+    default: "x,youtube,instagram,tiktok"
+    label: Sources
+    description: >-
+      Comma-separated list of the enabled sources: any of x, youtube,
+      instagram, tiktok (or "all"). Every source is separately selectable —
+      only enabled sources parse, a disabled source's items are refused, and
+      each item keeps its source in its identity (ledger + skills key
+      <source>:<id>), so the same raw id on two sources stays two items.
+      Empty = no source enabled (file imports are refused).
   enrich:
     type: str
     choices: [llm, rules]
@@ -91,5 +108,8 @@ config_schema:
     description: >-
       Register generated skills with the agent (namespaced reapx:<name>,
       loaded with skill_view). Off by default: skill bodies come from other
-      people's tweets, so they land in reapx_review first. If false, files
-      are still written and reviewable, just not registered.
+      people's videos, so they land in reapx_review first. If false,
+      files are still written and reviewable, just not registered —
+      turning the setting on registers every reviewed skill at the next
+      plugin load (and each newly generated skill at the end of its run).
+      Turning it off registers nothing; the settings persist.

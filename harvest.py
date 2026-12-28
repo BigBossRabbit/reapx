@@ -1,9 +1,9 @@
 """harvest.py — the in-process pipeline driver (spec A.3.1/A.5).
 
-The plugin takes bookmark INPUT only; it never drives a browser and never
+The plugin takes saved item INPUT only; it never drives a browser and never
 reads a browser credential store. Two input shapes, one pipeline:
 
-  * ``path``  — a bookmarks file the user points at (export mode);
+  * ``path``  — a saved-items file the user points at (export mode);
   * ``items`` — an inline array the AGENT collected itself through the
     host's own browser tool (the host owns that consent), passed straight
     in.
@@ -13,11 +13,11 @@ engine stages, in this order, into the host-owned
 ``plugin_data_dir("reapx")`` (A.2.1.2's seam):
 
   ① input load                     export_import.load(path=…, items=…)
-  ② map                            map_bookmarks.main(["--data-dir", …])
-  ③ ledger diff (0 new ⇒ exit)     ledger.diff_new / write new_repos.json
+  ② map                            map_items_to_repos.main(["--data-dir", …])
+  ③ ledger diff (0 new ⇒ exit)     ledger.diff_new / write new_items.json
   ④ llm.enrich_map                 (A.4.2 map: the LLM identity pass)
   ⑤ skills_out.resolve_collisions  (A.7.2's law, BEFORE the generate)
-       → rewrite new_repos.json (the final identities)
+       → rewrite new_items.json (the final identities)
   ⑥ categorize (rules)            categorize_repos.categorize_repos(in, out)
   ⑦ llm.enrich_categorize          (A.4.2's fixed fusion — see below)
   ⑧ assess (rules)                 assess_repos' pure functions (the driver
@@ -151,7 +151,7 @@ def _write_run_state(state: dict) -> None:
 # ── the driver ───────────────────────────────────────────────────────────────
 
 # The A.3.1 notes (register_generated_skills now defaults to FALSE: skill
-# bodies come from other people's tweets, so they land in reapx_review
+# bodies come from other people's saved items, so they land in reapx_review
 # first and registration is the user's explicit choice).
 NOTE_REGISTERED = ("New skills are registered and loadable now with "
                    "skill_view(\"reapx:<name>\"), listed by reapx_status/"
@@ -163,8 +163,10 @@ NOTE_REGISTERED = ("New skills are registered and loadable now with "
 NOTE_NOT_REGISTERED = ("register_generated_skills=false (the default): the "
                        "skills were written to the plugin data dir and are "
                        "listed by reapx_review, but not registered with the "
-                       "agent. Read them, then turn the setting on to "
-                       "register.")
+                       "agent. Read them, then turn the setting on — the "
+                       "reviewed skills register at the next plugin load "
+                       "(the startup registry scan registers every reviewed "
+                       "skill while the setting is on).")
 
 NOTE_RULES = ("No LLM enrichment was applied (enrich=rules): the "
               "deterministic rules engine ran bit-for-bit.")
@@ -180,10 +182,10 @@ class _Pipeline:
         self.data = skills_out.data_dir()
         self.gen_root = self.data / "generated_skills"
         # engine files under the plugin data dir (A.2.1.2's seam)
-        self.x_bookmarks = self.data / "x_bookmarks.json"
-        self.starred = self.data / "starred_repos.json"
-        self.new_repos = self.data / "new_repos.json"
-        self.categorized = self.data / "categorized_repos.json"
+        self.saved_items = self.data / "saved_items.json"
+        self.starred = self.data / "mapped_items.json"
+        self.new_items = self.data / "new_items.json"
+        self.categorized = self.data / "categorized_items.json"
         self.opportunities = self.data / "opportunities.json"
         self.ledger_path = self.data / "ledger.json"
         # settings — from the plugin config ONLY (never tool args)
@@ -191,6 +193,11 @@ class _Pipeline:
         self.llm_max_items = _int_setting("llm_max_items", 50)
         self.register_skills = bool(
             runtime.setting("register_generated_skills", False))
+        # the enabled sources: every source is separately selectable (the
+        # `sources` setting, a comma-separated list of x,youtube,instagram,
+        # tiktok — "all" = every source, empty = none)
+        self.sources = str(
+            runtime.setting("sources", "x,youtube,instagram,tiktok") or "")
         # generate_limit: the ONE bounded per-call arg — a call may lower
         # the configured cap, never raise it
         self.generate_limit = runtime.bounded_arg(
@@ -204,34 +211,54 @@ class _Pipeline:
         self.assess_data: dict = {}
 
     # ── ① input load (A.5.3) ────────────────────────────────────────────
+    @staticmethod
+    def _check_read(path: str):
+        """Hermes' file-read protection: ``ctx.policy.check_read`` when the
+        host exposes the policy facade (credential stores, .env, ...). A
+        raised check fails CLOSED (a guard that cannot answer must not pass);
+        ``None`` = no facade (older host, unit stub) — the directory boundary
+        in the input layer still holds."""
+        ctx = runtime.get_ctx()
+        policy = getattr(ctx, "policy", None) if ctx is not None else None
+        check = getattr(policy, "check_read", None)
+        if check is None:
+            return None
+        try:
+            return check(path)
+        except Exception as exc:  # no answer is not a pass
+            return f"read policy check failed: {type(exc).__name__}"
+
     def load_input(self):
         from . import export_import
         path = self.args.get("path")
         items = self.args.get("items")
-        if not path and items is None:
-            import_dir = str(runtime.setting("import_dir", "") or "")
-            if import_dir:
-                path = str(Path(import_dir).expanduser()
-                           / "x_bookmarks.json")
+        # the owner-selected directory: the boundary for EVERY file import
+        # (the default input lives inside it; a path outside it is refused)
+        import_dir = str(runtime.setting("import_dir", "") or "")
+        if not path and items is None and import_dir:
+            path = str(Path(import_dir).expanduser() / "saved_items.json")
         try:
-            bookmarks = export_import.load(path=path, items=items)
+            saved_items = export_import.load(
+                path=path, items=items, import_dir=import_dir,
+                check_read=self._check_read, sources=self.sources,
+                source=self.args.get("source"))
         except export_import.ImportValidationError as exc:
             kind = ("import_not_found" if "not found" in str(exc)
                     else "import_invalid")
             raise HarvestError(kind, str(exc)) from exc
         self.data.mkdir(parents=True, exist_ok=True)
-        tmp = self.x_bookmarks.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(bookmarks, indent=2, ensure_ascii=False),
+        tmp = self.saved_items.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(saved_items, indent=2, ensure_ascii=False),
                        encoding="utf-8")
-        tmp.replace(self.x_bookmarks)
-        self.result["fetched_total"] = len(bookmarks)
+        tmp.replace(self.saved_items)
+        self.result["fetched_total"] = len(saved_items)
 
     # ── ② map ───────────────────────────────────────────────────────────
     def map(self):
         from . import _engine
         _engine.load()
         try:
-            _engine.map_bookmarks_to_repos.main(["--data-dir",
+            _engine.map_items_to_repos.main(["--data-dir",
                                                  str(self.data)])
         except SystemExit as exc:  # "ERROR: … not found" (missing input)
             raise HarvestError("map_failed", str(exc)) from exc
@@ -243,7 +270,7 @@ class _Pipeline:
         items = self._load(self.starred)
         ledger = _engine.ledger.load_ledger(self.ledger_path)
         new = _engine.ledger.diff_new(items, ledger)
-        self._dump(self.new_repos, new)
+        self._dump(self.new_items, new)
         self.result["new_count"] = len(new)
         self.result["ledger"] = _engine.ledger.report(ledger)
         return new
@@ -270,8 +297,8 @@ class _Pipeline:
         skills_out._init_db(db)
         renames = skills_out.resolve_collisions(new, db)
         db.close()
-        # Rewrite new_repos.json with the final identities.
-        self._dump(self.new_repos, new)
+        # Rewrite new_items.json with the final identities.
+        self._dump(self.new_items, new)
         self.result["llm_map"] = {"applied": applied,
                                   **map_stats.as_dict()}
         self.result["collisions"] = len(renames)
@@ -284,7 +311,7 @@ class _Pipeline:
     def categorize(self):
         from . import _engine
         _engine.categorize_repos.categorize_repos(
-            str(self.new_repos), str(self.categorized))
+            str(self.new_items), str(self.categorized))
 
     # ── ⑦ llm.enrich_categorize + the fixed fusion (A.4.2) ──────────────
     def enrich_categorize(self, new: list):
@@ -500,7 +527,7 @@ class _Pipeline:
     def update_ledger(self, new: list):
         from . import _engine
         ledger = _engine.ledger.load_ledger(self.ledger_path)
-        _engine.ledger.update_ledger(ledger, new, source="x-bookmarks")
+        _engine.ledger.update_ledger(ledger, new, source="youtube-likes")
         # The review verdicts ride the ledger rows (rules values only —
         # LLM-derived Track-B stays review-only).
         from . import skills_out
@@ -568,19 +595,37 @@ def _run(args: dict) -> dict:
                                            time.gmtime())
         if not new:
             p.result["new_count"] = 0
-            p.result["note"] = ("No new bookmarks since the last run "
+            p.result["note"] = ("No new saved items since the last run "
                                 "(the seen-ledger never forgets). Nothing "
                                 "was processed.")
             _record(p, ok=True)
             return p.result
 
-        # dry run: input + diff (+ enrich) only
+        # dry run: input + diff + the MAP stage only. What reaches the
+        # model (enrich=llm): each new item's mapped text (600-char cap) +
+        # its id, up to llm_max_items items, in batches of 10. What is
+        # RETAINED on disk in the plugin data dir: saved_items.json (the
+        # full normalized import, written by load_input), mapped_items.json
+        # (the mapped copy, written by the map stage), new_items.json (the
+        # new items + any applied map overrides) and run_state.json (the
+        # counts-only run summary). The ledger is NOT updated; no review
+        # rows, no registry rows, no skill files.
         if p.dry_run:
             llm_map, map_stats = p.enrich_and_resolve(new)
             p.result["dry_run"] = True
-            p.result["note"] = ("Dry run: loaded + diffed + enriched only; "
-                                "no generation, no ledger update, nothing "
-                                "registered.")
+            model_note = (
+                "With enrich=llm the map stage sent each item's mapped text "
+                "(<=600 chars) + id to the host LLM (<=llm_max_items "
+                "items)." if p.enrich == "llm" else
+                "With enrich=rules nothing reached the model.")
+            p.result["note"] = (
+                "Dry run: loaded + diffed + map-enriched only. Retained in "
+                "the plugin data dir: saved_items.json (the full normalized "
+                "import), mapped_items.json (the mapped copy), "
+                "new_items.json (the new items + any applied map overrides) "
+                "and run_state.json (the counts-only run summary). No "
+                "generation, no ledger update, no review rows, nothing "
+                "registered. " + model_note)
             _record(p, ok=True)
             return p.result
 
@@ -657,7 +702,7 @@ def _sample(new: list, limit: int = 5) -> list:
     out = []
     for item in new[:limit]:
         out.append({
-            "id": item.get("_bookmark_id") or item.get("id"),
+            "id": item.get("_saved_id") or item.get("id"),
             "author": item.get("author")
                       or (item.get("owner") or {}).get("login"),
             "text_head": (item.get("description") or "")[:100],

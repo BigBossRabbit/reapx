@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # categorize_repos.py
-# Categorizes GitHub starred repositories by domain using keyword matching
+# Categorizes saved items by domain using keyword matching
 
 import json
 import os
@@ -122,7 +122,7 @@ def load_categories():
             }
         }
 
-def load_starred_repos(input_file):
+def load_mapped_items(input_file):
     """Load starred repositories from JSON file"""
     with open(input_file, 'r') as f:
         return json.load(f)
@@ -193,7 +193,7 @@ def categorize_repos(input_file, output_file):
     categories = load_categories()
     
     # Load repositories
-    repos = load_starred_repos(input_file)
+    repos = load_mapped_items(input_file)
     
     # Categorize each repository
     categorized = defaultdict(list)

@@ -19,12 +19,13 @@ Guards (each maps to a gate that would otherwise only fail at admission):
   * _engine namespace adapter: load() imports the shared engine under the
     plugin's own namespace (never top-level), a missing engine import
     becomes a RuntimeError (never a bare ImportError), the fetch chain is
-    never imported, and evict() pops the one reapx-exclusive top-level name;
+    never imported, and evict() pops the one plugin-exclusive top-level name;
   * register_skill with a non-existent path is a guarded error (the bundled
     skill loop never kills the load).
 """
 import importlib.util
 import json
+import os
 import sys
 import types
 import unittest
@@ -36,8 +37,8 @@ sys.path.insert(0, str(REPO_ROOT))
 # The hermes checkout (the R09 no-shadow probe puts it on the subprocess
 # path so the engine load happens with hermes core's top-level packages
 # importable — the exact runtime shape).
-HERMES_CHECKOUT = Path("/Users/fromthejump/.hermes/profiles/thanos/"
-                       "hermes-agent")
+HERMES_CHECKOUT = Path(os.environ.get("HERMES_CHECKOUT")
+                       or (Path.home() / ".hermes" / "hermes-agent"))
 
 PLUGIN_PKG = "reapx_under_test"
 
@@ -161,7 +162,7 @@ class RegisterContractTests(unittest.TestCase):
 
     def test_register_blueprint(self):
         self.plugin.register(self.ctx)
-        self.assertEqual(self.ctx.recorded["blueprints"], ["harvest"])
+        self.assertEqual(self.ctx.recorded["blueprints"], ["import"])
 
     def test_register_on_unload(self):
         self.plugin.register(self.ctx)
@@ -288,10 +289,11 @@ class SchemaAllowlistTests(unittest.TestCase):
     """The arg surface is a fixed allowlist: no setting is callable."""
 
     SETTINGS = {"harvest_mode", "browser", "browser_profile", "max_scrolls",
-                "import_dir", "enrich", "llm_max_items",
+                "import_dir", "sources", "enrich", "llm_max_items",
                 "register_generated_skills"}
     ALLOWED = {
-        "reapx_import": {"path", "items", "generate_limit", "dry_run"},
+        "reapx_import": {"path", "items", "source", "generate_limit",
+                        "dry_run"},
         "reapx_status": set(),
         "reapx_review": {"since", "category", "opportunities_only",
                          "include_skill_md"},
@@ -353,16 +355,26 @@ class EngineAdapterTests(unittest.TestCase):
         self.assertNotIn("categorize_repos", sys.modules)
         self.assertNotIn("generate_skills", sys.modules)
 
-    def test_load_never_imports_the_browser_chain(self):
-        """Review point 1: the plugin path touches no browser module."""
+    def test_plugin_modules_import_no_network_client(self):
+        """The plugin is local-only by construction: every python file in the
+        package imports no HTTP client and starts no subprocess."""
+        import re as _re
+        banned = _re.compile(
+            r"^\s*(?:import|from)\s+(socket|subprocess|requests|httpx|aiohttp|"
+            r"urllib\.request|http\.client|websocket)\b", _re.MULTILINE)
+        offenders = []
+        for path in sorted(REPO_ROOT.rglob("*.py")):
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel.startswith("tests/") or rel.startswith("scripts/"):
+                continue
+            if banned.search(path.read_text(encoding="utf-8", errors="replace")):
+                offenders.append(rel)
+        self.assertEqual(offenders, [])
+
+    def test_load_never_imports_a_network_module(self):
         from reapx_under_test import _engine
         _engine.load()
-        self.assertNotIn(PLUGIN_PKG + ".scripts.fetch_x_bookmarks",
-                         sys.modules)
-        self.assertNotIn("reapx_browser_locator", sys.modules)
-        self.assertNotIn("reapx_cdp_launcher", sys.modules)
-        self.assertNotIn("cookie_store", sys.modules)
-        self.assertNotIn("fetch_x_bookmarks", sys.modules)
+        self.assertNotIn("requests", sys.modules)
         self.assertFalse(hasattr(_engine, "load_fetch"))
         self.assertEqual(_engine.ENGINE_TOP_LEVEL, ("reapx_paths",))
 
@@ -382,7 +394,7 @@ class EngineAdapterTests(unittest.TestCase):
                 sys.modules[key] = old
             _engine._LOADED = False
 
-    def test_evict_pops_the_reapx_exclusive_top_levels(self):
+    def test_evict_pops_the_plugin_exclusive_top_levels(self):
         from reapx_under_test import _engine
         for name in _engine.ENGINE_TOP_LEVEL:
             sys.modules[name] = types.ModuleType(name)

@@ -12,15 +12,13 @@ own package namespace (``hermes_plugins.reapx.scripts.*``), which gives:
   * the loader's own ``_evict_modules("hermes_plugins.reapx.*")`` evicts the
     engine on plugin reload/doctor-exit (fresh code after an update);
   * the one flat sibling a plugin-path engine module still imports
-    (``reapx_paths``, from map_bookmarks_to_repos.py's own standalone-era
+    (``reapx_paths``, from map_items_to_repos.py's own standalone-era
     idiom) is reapx-prefixed, so it cannot collide with another plugin's
     module; ``evict()`` removes it via ``runtime.on_unload``.
 
-The browser chain (``fetch_x_bookmarks`` / ``reapx_browser_locator`` /
-``reapx_cdp_launcher`` / ``cookie_store`` / ``reapx_config``) is NEVER
-imported by the plugin — browser mode lives in the standalone scripts. That
-is the whole point of this build: the plugin reads no browser credential
-store.
+No network client and no subprocess is ever imported by the plugin: the
+engine is pure local file processing (map / categorize / assess / generate
+/ ledger).
 
 Nothing hermes is imported here. ``load()`` is idempotent; every engine
 failure is a clean RuntimeError for the pipeline error model (R12).
@@ -37,7 +35,7 @@ ledger = None
 categorize_repos = None
 assess_repos = None
 generate_skills = None
-map_bookmarks_to_repos = None
+map_items_to_repos = None
 
 # Top-level module names the engine still flat-imports (its own standalone
 # idiom). All reapx-prefixed: no collision with another plugin's module.
@@ -63,7 +61,7 @@ def load() -> None:
     path is restored to exactly what it was after every load.
     """
     global _LOADED, ledger, categorize_repos, assess_repos, generate_skills
-    global map_bookmarks_to_repos
+    global map_items_to_repos
     if _LOADED:
         return
     saved_path = list(sys.path)
@@ -73,7 +71,7 @@ def load() -> None:
         # to any other plugin's same-named engine modules.
         from . import scripts  # noqa: F401  (hermes_plugins.reapx.scripts)
         from .scripts import (ledger, categorize_repos, assess_repos,  # type: ignore # noqa: F401
-                              generate_skills, map_bookmarks_to_repos)  # type: ignore # noqa: F401
+                              generate_skills, map_items_to_repos)  # type: ignore # noqa: F401
     except ImportError as exc:
         raise RuntimeError(f"engine import failed: {exc}") from exc
     except Exception as exc:

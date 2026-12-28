@@ -1,0 +1,44 @@
+[
+  {
+    "id": "1000000000000000001",
+    "title": "SampleGPT — a tiny local model runner with a clean cli and an http api for tool calling",
+    "channel": "Sample Alice",
+    "description": "",
+    "tags": [
+      "localai",
+      "llm"
+    ],
+    "liked_at": "2026-11-01T09:00:00Z",
+    "kind": "liked"
+  },
+  {
+    "id": "1000000000000000002",
+    "title": "Lightning network channel management with lnd — routing, fees and a nice dashboard for node operators",
+    "channel": "Sample Bob",
+    "description": "",
+    "tags": [
+      "bitcoin",
+      "lightning"
+    ],
+    "liked_at": "2026-11-02T10:00:00Z",
+    "kind": "liked"
+  },
+  {
+    "id": "1000000000000000003",
+    "title": "Just a pleasant view of a mountain. No tools here.",
+    "channel": "Sample Carol",
+    "description": "",
+    "tags": [],
+    "liked_at": "2026-11-03T11:00:00Z",
+    "kind": "liked"
+  },
+  {
+    "id": "1000000000000000004",
+    "title": "Interesting scraper library for privacy research — crawling, parsing, scheduler included, works offline",
+    "channel": "Sample Dan",
+    "description": "",
+    "tags": [],
+    "liked_at": "2026-11-04T12:00:00Z",
+    "kind": "liked"
+  }
+]

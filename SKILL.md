@@ -1,138 +1,107 @@
 ---
 name: reapx
-description: "Turn saved X bookmarks into reusable AI skills, no X API."
-version: 1.0.0
+description: "Turn saved items from X, YouTube, Instagram and TikTok into reusable Hermes skills."
+version: "1.1.0"
 author: "BigBossRabbit"
-platforms: [darwin, linux, windows]
-license: MIT
-tags: [x, twitter, bookmarks, skills, automation, cdp, chromium]
+license: "MIT"
+tags: [x, youtube, instagram, tiktok, likes, bookmarks, skills, automation, export]
 ---
 
 # ReapX
 
-Harvest what you saved on X. ReapX turns your X (Twitter) bookmarks into reusable
-Hermes AI skills — without paying for the X API.
+Turn the things you saved, liked or bookmarked on **X, YouTube, Instagram and
+TikTok** into reusable Hermes skills. One plugin, **four separately
+selectable sources** (the `sources` setting).
 
-**Two shapes, one repo.** As a **plugin** it takes bookmark data (an inline array
-the agent collected with Hermes's own browser tool, or a file) and runs the skill
-pipeline — it never touches a browser itself. As a **standalone skill** (this
-document's run instructions) it also does the capture: it drives your own
-logged-in browser over CDP. Both share the same map → categorize → assess →
-generate engine.
+## When to use
 
-## When to Use
+- You want your X bookmarks, liked YouTube videos, saved Instagram posts or
+  liked/favourited TikTok videos turned into runnable Hermes skills.
+- You want a local pipeline that never asks for a platform API key or OAuth
+  client.
+- You have an export file (or inline items the agent collected) and want it
+  mapped, categorized, assessed and generated into skills incrementally.
 
-- You want your bookmarked X threads, tools, and links turned into runnable Hermes skills.
-- You need to refresh your skill library from new bookmarks on a schedule.
-- You want a one-command pipeline that never asks you to export data manually.
+## The tools
 
-## What it does
+| Tool | Use it for |
+|---|---|
+| `reapx_import` | The pipeline: `items` (inline array) or `path` inside `import_dir` (any enabled source's export). Optional `source` forces one enabled source. |
+| `reapx_status` | Read-only: last run, ledger counts, generated/registered skills, pending review items, `sources`, `import_dir`. |
+| `reapx_review` | Read-only, item by item: text head, category, both assessment tracks, the generated skill. |
 
-ReapX drives your **logged-in Chromium-family browser session** (Brave, Chrome,
-Edge, Arc, or Opera — auto-detected) to read your X bookmarks, maps each
-tweet into a skill schema, categorizes them by domain, and generates
-ready-to-use `SKILL.md` files. It is fully local, cross-platform (macOS, Linux,
-Windows), and uses **no paid X API**.
+## Sources
 
-## Prerequisites
+`sources` (setting, default `x,youtube,instagram,tiktok`; `all` = every
+source) selects which sources are enabled. Each source has its own parser,
+and every item keeps its source in its identity — the ledger key and the
+skill key are `<source>:<id>` — so the same raw id on two sources stays two
+items.
 
-- **macOS, Linux, or Windows** with any Chromium-family browser installed
-- A **logged-in X session** in that browser (auto-pick: Brave → Chrome → Edge →
-  Arc → Opera; override with `--browser <name>`)
-- **Python 3.11+** and pip dependencies from `requirements.txt` (includes
-  `websocket-client`): `pip3 install -r requirements.txt`
-- No Keychain access needed by the main pipeline (only the optional
-  `verify_x_bookmarks.py` smoke test uses it)
+| Source | Accepted input |
+|---|---|
+| `x` | `reapx_bookmarks` JSON array: `[{id, author, text, created_at?, urls?}]` |
+| `youtube` | Takeout `Liked videos.csv` (`Video Id,Time Added`), YouTube Activity JSON, URL list, `saved_items.json` |
+| `instagram` | `saved_posts.json` (any of the export shapes), URL list, `saved_items.json` |
+| `tiktok` | `user_data_tiktok.json` (**saved and liked video sections only**), TXT like-list lines, URL list, `saved_items.json` |
 
-## How to Run
+File imports must resolve inside the owner-selected `import_dir` (symlinks
+followed; Hermes file-read protections apply). Inline `items` need no folder.
 
-Run the whole pipeline on your X bookmarks:
+## Normalized inline item shapes
 
-```bash
-hermes skills run reapx
+```json
+// youtube
+{"id": "dQw4w9WgXcQ", "title": "Video title", "channel": "Channel",
+ "description": "…", "tags": ["automation"], "liked_at": "2026-11-01T09:00:00Z", "kind": "liked"}
+// instagram
+{"id": "C123abcXYZ", "url": "https://www.instagram.com/p/C123abcXYZ/",
+ "author": "someone", "caption": "caption text #tag", "saved_at": "…", "kind": "saved"}
+// tiktok
+{"id": "7400000000000000001", "url": "https://www.tiktok.com/@a/video/7400000000000000001",
+ "author": "a", "caption": "…", "hashtags": ["tag"], "saved_at": "…", "kind": "liked"}
+// x
+{"id": "1234567890", "author": "someone", "text": "tweet text",
+ "created_at": "2026-11-01T09:00:00Z", "urls": ["https://github.com/owner/repo"]}
 ```
 
-Or invoke the orchestrator directly (bookmarks is the default source):
+An inline item may also carry `"source": "<name>"`; without it the shape (or
+the URL host) picks the source, and an item matching no enabled source is a
+clean `import_invalid` error.
 
-```bash
-bash scripts/daily_sync.sh --source bookmarks
-```
+## Settings (Desktop → Plugins → reapx)
 
-Optional scheduled variant — gates itself to run at most once every 3 days and emits
-a single-line summary (ready for cron/Telegram):
-
-```bash
-bash scripts/run_reapx_3day.sh
-```
-
-Smoke-test the cookie decryption + fetch before a full run:
-
-```bash
-python3 scripts/verify_x_bookmarks.py
-```
-
-## Architecture
-
-```
-fetch -> map -> categorize -> generate
-```
-
-1. **fetch** — `fetch_x_bookmarks.py` copies the live browser `Cookies` SQLite into a
-   fresh temp profile (read-only on the source), launches headless Chromium over CDP
-   (auto-detected browser on a free port), loads `https://x.com/i/history`, scrolls
-   to exhaust X's infinite load, then extracts each `<article>` (id, text, author,
-   created_at, urls) and writes `data/x_bookmarks.json` (idempotent, deduped by id,
-   atomic write). A dead session is caught by a login-redirect check after
-   navigation.
-2. **map** — `map_bookmarks_to_repos.py` maps each tweet into the `starred_repos.json`
-   schema (name from the first GitHub URL's repo slug, else slugified text;
-   topics from hashtags + mentions).
-3. **categorize** — `categorize_repos.py` keyword-matches each item against
-   `references/categories.json` (12 domains) → `data/categorized_repos.json`.
-4. **generate** — `generate_skills.py` renders each category through Jinja2 templates
-   in `references/skill_templates` → `generated_skills/`.
-
-## Browser support
-
-Cross-browser by design (v2): the fetcher auto-detects any installed Chromium-family
-browser — **Brave, Chrome, Edge, Arc, Opera** — on **macOS, Linux, and Windows** and
-uses the first one found. If you have several installed and the auto-pick isn't the
-one logged into X, pass `--browser <name>` (or `REAPX_BROWSER=<name>`). Non-default
-profiles: `--profile <name>`. There is **no Keychain dependency** in the main
-pipeline — the copied cookie DB authenticates through the headless browser exactly
-like a real browser.
+- `import_dir` — owner-selected directory for all file imports (empty =
+  file imports refused; inline items still work).
+- `sources` — enabled sources, comma-separated (`x,youtube,instagram,tiktok`
+  or `all`).
+- `enrich` (`llm` | `rules`), `llm_max_items`, `generate_limit`,
+  `register_generated_skills` (off by default — review, then turn it on and
+  the reviewed skills register at the next plugin load).
 
 ## Security Notes
 
-- **Cookie values are never logged, printed, or persisted.** Only names are checked
-  (`auth_token`, `ct0`, `_twitter_sess` presence) in the optional verify step.
-- The source cookie DB is opened **read-only**; a copy is made and the original is never touched.
-- Session cookies are never decrypted by the main pipeline (no Keychain access needed).
-- All scraped data and generated output are **gitignored** (`data/*.json`,
-  `logs/*.log`, `generated_skills/`) so nothing personal is committed.
+- **No network calls of its own** — no HTTP client in the plugin, no
+  telemetry. Optional LLM enrichment goes through the Hermes host (`ctx.llm`)
+  with host-owned credentials; `enrich: rules` disables it.
+- **Reads only a file inside the owner-selected `import_dir`** (a path
+  outside it, symlinks followed, is refused; Hermes' file-read protections
+  apply; inline `items` need no folder).
+- **No stored credentials.** The standalone X fetch scripts
+  (`scripts/fetch_x_bookmarks.py` + helpers) are hand-run CLI tools that copy
+  the browser cookie DB locally; the plugin path never imports them.
+- **Nothing is uploaded** (except the optional LLM enrichment).
+- All runtime data lives under `plugin-data/reapx/`; nothing personal is
+  committed.
 
 ## Troubleshooting
 
-- **"Redirected to login"** → the copied session wasn't accepted. Confirm X is logged
-  in in the selected browser, then re-run (or pass `--browser <name>` to pick the
-  right one).
-- **0 bookmarks fetched** → the scroll loop ended without loading articles;
-  check the session and retry.
-- **"No '<browser>' executable found"** → the auto-detected (or requested) browser
-  isn't installed; pass `--browser <installed-name>`.
-- **verify_x_bookmarks.py fails on Keychain** → that optional smoke test needs
-  Keychain access to prove decryptability; approve the "Brave Safe Storage" prompt
-  once (or pre-authorize via Keychain Access). It is NOT needed for the main
-  pipeline.
-
-## Pitfalls
-
-- The fetcher launches headless with a **free CDP port** (never a hardcoded one) and
-  cleans up its temp profile at the end — no leftover processes or `/tmp` profile dirs.
-- It is **cross-browser and cross-platform** (macOS/Linux/Windows); the locator
-  resolves each browser's profile layout and binary path per OS.
-- Bookmarked skills are only as fresh as your last sync — X's `i/history` reflects
-  your live bookmarks at fetch time.
-- This project evolved from the **StarLearner** pipeline and reuses its
-  map → categorize → generate stages unchanged; the bookmark harvesting is what makes
-  ReapX distinct.
+- **"import_not_found"** → the path does not exist inside `import_dir`.
+- **"import_invalid"** → no enabled source could parse the input, the path is
+  outside `import_dir`, or an item matched no enabled source.
+- **Source disabled** → the error names the `sources` setting; enable the
+  source or pass an item from an enabled one.
+- **0 new items** → the seen-ledger already has every item (keys are
+  `<source>:<id>`); nothing was reprocessed.
+- **Skills not loadable** → `register_generated_skills` is off by default;
+  read `reapx_review` first, then turn it on.
