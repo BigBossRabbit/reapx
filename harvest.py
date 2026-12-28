@@ -736,6 +736,11 @@ def _record(p: _Pipeline, ok: bool) -> None:
         "llm": p.result.get("llm", {}),
         "dry_run": p.dry_run,
     }
+    if p.result.get("review_rows"):
+        # the run that last WROTE review rows — reapx_review's default
+        # `since` (a later failed / 0-new run must not hide the rows the
+        # last generating run wrote; its own last_run.ts is later)
+        state["last_review_ts"] = p.started_ts
     state["harvest_mode"] = "export"
     state["register_generated_skills"] = p.register_skills
     try:

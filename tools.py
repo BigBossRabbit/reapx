@@ -104,9 +104,10 @@ def review(args: dict, **kwargs) -> str:
         include_skill_md = bool(args.get("include_skill_md"))
         last_run = None
         if not since:
+            # the default window: the run that last WROTE review rows (a
+            # later failed or 0-new run must not hide them)
             from . import harvest as _harvest
-            last_run = (_harvest._read_run_state()
-                        .get("last_run") or {}).get("ts")
+            last_run = _harvest._read_run_state().get("last_review_ts")
         try:
             out = skills_out.review_rows(
                 since=since or last_run, category=category,

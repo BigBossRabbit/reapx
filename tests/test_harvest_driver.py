@@ -394,6 +394,29 @@ class HarvestDriverTests(unittest.TestCase):
         state = h._read_run_state()
         self.assertEqual(state["last_run"]["ts"], "2000-01-01T00:00:00Z")
 
+    def test_review_default_since_survives_a_later_failed_run(self):
+        """reapx_review (no args) defaults to the last run that WROTE review
+        rows, not simply the last run: a failed/0-new run afterwards must not
+        hide the rows the generating run wrote."""
+        from reapx_under_test import harvest as h
+        self.plugin.runtime.set_ctx(RecordingCtx(settings={"enrich": "rules"}))
+        ok = h.run({"items": self.fixture})
+        self.assertTrue(ok.get("ok"), ok)
+        state = h._read_run_state()
+        self.assertTrue(state.get("last_review_ts"))
+        before = state["last_review_ts"]
+        # a later FAILED run...
+        bad = h.run({"path": "nope.json"})
+        self.assertFalse(bad.get("ok"), bad)
+        state2 = h._read_run_state()
+        self.assertEqual(state2.get("last_review_ts"), before)
+        # ...and its own last_run.ts is later — the review default must not
+        # follow it
+        self.assertGreaterEqual(state2["last_run"]["ts"], before)
+        from reapx_under_test import skills_out
+        rows = skills_out.review_rows(since=state2["last_review_ts"])
+        self.assertEqual(rows["counts"]["total"], 4)
+
     def test_missing_input_is_a_clean_error(self):
         """No path, no items, no import_dir = import_invalid (a clean
         JSON error, never a prompt, R12)."""
