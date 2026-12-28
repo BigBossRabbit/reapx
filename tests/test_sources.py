@@ -734,5 +734,91 @@ class ReviewRound5Tests(unittest.TestCase):
                     "saved_items.json")
 
 
+class Round5GapTests(unittest.TestCase):
+    """The follow-up gaps found re-checking 1.2.0: per-item source routing
+    must also apply when a call-level `source` arg is passed, and an
+    image-only X post may lack the text/urls KEYS entirely."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plugin = _load_plugin()
+        cls.ei = importlib.import_module(PLUGIN_PKG + ".export_import")
+
+    def test_file_per_item_source_outranks_the_call_arg(self):
+        data = [
+            {"id": "1111111111", "author": "a", "text": "x post", "source": "x"},
+            {"id": "abc12345678", "title": "yt video", "source": "youtube"},
+            {"id": "CxAbCdEfGhI", "caption": "ig post",
+             "url": "https://www.instagram.com/p/CxAbCdEfGhI/"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "mixed.json").write_text(json.dumps(data),
+                                                 encoding="utf-8")
+            out = self.ei.load(path="mixed.json", import_dir=td,
+                               source="instagram")
+        self.assertEqual([i["source"] for i in out],
+                         ["x", "youtube", "instagram"])
+        # a declared source that is DISABLED is refused even with a call arg
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "mixed.json").write_text(json.dumps(data),
+                                                 encoding="utf-8")
+            with self.assertRaises(self.ei.ImportValidationError) as cm:
+                self.ei.load(path="mixed.json", import_dir=td,
+                             source="instagram", sources="x,instagram")
+            self.assertIn("not enabled", str(cm.exception))
+
+    def test_x_image_only_without_text_or_urls_keys_is_skipped(self):
+        items = [
+            {"id": "1111111111", "author": "a", "text": "hello"},
+            {"id": "2222222222", "author": "b"},           # no text, no urls keys
+            {"id": "3333333333", "author": "c", "text": "with text"},
+        ]
+        out = self.ei.load(items=items)
+        self.assertEqual([i["id"] for i in out], ["1111111111", "3333333333"])
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "x_bookmarks.json").write_text(json.dumps(items),
+                                                       encoding="utf-8")
+            out_file = self.ei.load(path="x_bookmarks.json", import_dir=td)
+        self.assertEqual([i["id"] for i in out_file],
+                         ["1111111111", "3333333333"])
+        # and a whole file of image-only posts is a clean refusal
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "x_bookmarks.json").write_text(json.dumps(
+                [{"id": "2222222222", "author": "b"}]), encoding="utf-8")
+            with self.assertRaises(self.ei.ImportValidationError):
+                self.ei.load(path="x_bookmarks.json", import_dir=td)
+
+
+class SourceMetadataTests(unittest.TestCase):
+    """Real X bookmarks carry `source` = the client app name, not the
+    platform. Only a KNOWN source name is a declaration; anything else is
+    metadata and must not reject the item."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.plugin = _load_plugin()
+        cls.ei = importlib.import_module(PLUGIN_PKG + ".export_import")
+
+    def test_x_client_source_field_is_metadata(self):
+        items = [{"id": "1111111111", "author": "a", "text": "hello",
+                  "source": "Twitter Web App"},
+                 {"id": "2222222222", "author": "b", "text": "second",
+                  "source": "TweetDeck"}]
+        out = self.ei.load(items=items)
+        self.assertEqual([i["source"] for i in out], ["x", "x"])
+
+    def test_unknown_declared_source_falls_back_to_detection(self):
+        out = self.ei.load(items=[{"id": "abc12345678", "title": "video",
+                                   "channel": "Chan", "source": "twitch"}])
+        self.assertEqual(out[0]["source"], "youtube")
+
+    def test_known_but_disabled_declared_source_still_refused(self):
+        with self.assertRaises(self.ei.ImportValidationError) as cm:
+            self.ei.load(items=[{"id": "1111111111", "author": "a",
+                                 "text": "hi", "source": "x"}],
+                         sources="youtube")
+        self.assertIn("not enabled", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

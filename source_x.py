@@ -134,16 +134,23 @@ def detect(text: str, filename: str = "") -> bool:
                 break
     if not isinstance(data, list) or not data:
         return False
-    return all(isinstance(e, dict) and "id" in e and "text" in e
-               and "title" not in e and "caption" not in e for e in data)
+    return all(_is_bookmark_entry(e) for e in data)
+
+
+def _is_bookmark_entry(e) -> bool:
+    """An X bookmark shape — including an image-only post, which may lack
+    the text/urls keys entirely (only id/author)."""
+    if not isinstance(e, dict) or "id" not in e:
+        return False
+    if any(k in e for k in ("title", "caption", "hashtags")):
+        return False
+    return "text" in e or "urls" in e or "author" in e
 
 
 def detect_item(item: dict) -> bool:
     if not isinstance(item, dict):
         return False
-    if "title" in item or "caption" in item or "hashtags" in item:
-        return False
     url = str(item.get("url") or "").lower()
     if any(h in url for h in URL_RE_HINT):
         return True
-    return "text" in item and "id" in item and "author" in item
+    return _is_bookmark_entry(item)

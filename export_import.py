@@ -164,20 +164,21 @@ def _load_file(path, import_dir, check_read, enabled: list, source):
         raise ImportValidationError(
             "no source is enabled: name at least one in the sources setting "
             f"({', '.join(DEFAULT_SOURCES)})")
+    # a JSON array whose items carry their own "source" is routed item by
+    # item — this outranks a call-level `source` arg too; items without a
+    # declared source inherit the call-level arg (or are detected)
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        data = None
+    if (isinstance(data, list) and data
+            and all(isinstance(e, dict) for e in data)
+            and any(isinstance(e.get("source"), str) and e["source"].strip()
+                    for e in data)):
+        return _load_items(data, enabled, source)
     if source is not None:
         candidates = [source]
     else:
-        # a JSON array whose items carry their own "source" is routed item by
-        # item (each item's source is respected, a disabled one refused)
-        try:
-            data = json.loads(text)
-        except (json.JSONDecodeError, ValueError):
-            data = None
-        if (isinstance(data, list) and data
-                and all(isinstance(e, dict) for e in data)
-                and any(isinstance(e.get("source"), str) and e["source"].strip()
-                        for e in data)):
-            return _load_items(data, enabled, None)
         candidates = [n for n in enabled
                       if SOURCES[n].detect(text, file_path.name)]
         if not candidates:
@@ -208,15 +209,15 @@ def _item_source(item, enabled: list, source) -> str:
     claimed = item.get("source") if isinstance(item, dict) else None
     if isinstance(claimed, str) and claimed.strip():
         name = claimed.strip().lower()
-        if name not in SOURCES:
-            raise ImportValidationError(
-                f"unknown source {claimed!r}; known sources: "
-                f"{', '.join(DEFAULT_SOURCES)}")
-        if name not in enabled:
-            raise ImportValidationError(
-                f"source {name!r} is not enabled in the sources setting "
-                f"({', '.join(enabled) or 'none'})")
-        return name
+        # a known source name is a DECLARATION (honoured; a disabled one is
+        # refused). Any other value is just metadata — real X bookmarks carry
+        # source = the client app name ("Twitter Web App", "TweetDeck").
+        if name in SOURCES:
+            if name not in enabled:
+                raise ImportValidationError(
+                    f"source {name!r} is not enabled in the sources setting "
+                    f"({', '.join(enabled) or 'none'})")
+            return name
     if source is not None:
         return source
     for name in enabled:
