@@ -203,6 +203,11 @@ class _Pipeline:
         self.generate_limit = runtime.bounded_arg(
             self.args, "generate_limit", _int_setting("generate_limit", 5))
         self.dry_run = bool(self.args.get("dry_run"))
+        # the run's START, written as last_run.ts: reapx_review's default
+        # `since` filter is that ts, and the run's own review rows are written
+        # DURING the run (a second or two before it completes) — using the
+        # completion time would hide them.
+        self.started_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.result: dict = {"ok": True, "mode": "export"}
         # the enrichment layers' outputs (set as the run progresses)
         self._llm_map: dict = {}
@@ -717,7 +722,10 @@ def _record(p: _Pipeline, ok: bool) -> None:
     """The run record (reapx_status' last_run)."""
     state = _read_run_state()
     state["last_run"] = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        # the run's START time — reapx_review's default `since` filter uses
+        # it, so every review row this run wrote (written earlier in the same
+        # run) stays visible after the run completes.
+        "ts": p.started_ts,
         "mode": "export", "ok": ok,
         "error": None if ok else p.result.get("error"),
         "detail": None if ok else p.result.get("detail"),

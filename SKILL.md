@@ -1,7 +1,7 @@
 ---
 name: reapx
 description: "Turn saved items from X, YouTube, Instagram and TikTok into reusable Hermes skills."
-version: "1.1.0"
+version: "1.1.1"
 author: "BigBossRabbit"
 license: "MIT"
 tags: [x, youtube, instagram, tiktok, likes, bookmarks, skills, automation, export]

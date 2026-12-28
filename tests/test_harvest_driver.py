@@ -380,6 +380,20 @@ class HarvestDriverTests(unittest.TestCase):
         self.assertIn("read policy check failed",
                       result.get("detail", ""))
 
+    def test_run_record_ts_is_the_run_start_so_review_shows_the_run(self):
+        """reapx_review's default `since` is last_run.ts; it must be the run
+        START, because the run's review rows are written before the run
+        completes (a later completion ts hides every row of the run)."""
+        from reapx_under_test import harvest as h
+        self.plugin.runtime.set_ctx(RecordingCtx(settings={"enrich": "rules"}))
+        p = h._Pipeline({"items": self.fixture})
+        self.assertRegex(p.started_ts,
+                         r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+        p.started_ts = "2000-01-01T00:00:00Z"
+        h._record(p, ok=True)
+        state = h._read_run_state()
+        self.assertEqual(state["last_run"]["ts"], "2000-01-01T00:00:00Z")
+
     def test_missing_input_is_a_clean_error(self):
         """No path, no items, no import_dir = import_invalid (a clean
         JSON error, never a prompt, R12)."""
